@@ -149,6 +149,9 @@ router.put('/:userId', requireAuth, requireRole(['super_admin', 'admin']), async
       updatedPerms = inserted[0];
     }
 
+    const redis = require('../../shared/redis');
+    await redis.del(`wm:perms:${targetUserId}`);
+
     logActivity({
       userId: req.user.id,
       actionType: 'UPDATE_WAREHOUSE_MANAGER_PERMISSIONS',

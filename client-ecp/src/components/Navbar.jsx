@@ -23,14 +23,6 @@ export default function Navbar({ cartCount, onOpenCart, cartBounce, settings }) 
   useEffect(() => {
     if (settings) {
       setStoreSettings(settings);
-    } else {
-      api.get('/api/ecp/catalog/store-settings')
-        .then((res) => {
-          if (res.data?.success && res.data?.data) {
-            setStoreSettings(res.data.data);
-          }
-        })
-        .catch(() => {});
     }
   }, [settings]);
 

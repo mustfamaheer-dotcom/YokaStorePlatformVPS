@@ -46,9 +46,6 @@ router.get('/', requireAuth, async (req, res) => {
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
     const countSql = `SELECT COUNT(id) AS total FROM ecp_orders o ${whereSql}`;
-    const [countResult] = await query(countSql, params);
-    const total = parseInt(countResult?.total || 0, 10);
-
     const ordersSql = `
       SELECT o.id, o.order_number, o.guest_email, o.shipping_address,
              o.subtotal, o.shipping_cost, o.total_amount,
@@ -66,7 +63,11 @@ router.get('/', requireAuth, async (req, res) => {
       LIMIT ${limitNum} OFFSET ${offset}
     `;
 
-    const orders = await query(ordersSql, params);
+    const [countResult, orders] = await Promise.all([
+      query(countSql, params),
+      query(ordersSql, params)
+    ]);
+    const total = parseInt(countResult[0]?.total || 0, 10);
 
     return res.json({
       success: true,

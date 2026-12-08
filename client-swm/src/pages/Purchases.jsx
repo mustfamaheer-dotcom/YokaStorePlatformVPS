@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
+import useDebounce from '../hooks/useDebounce';
 import {
   Home as HomeIcon,
   Keyboard,
@@ -70,12 +71,14 @@ import {
   CameraOutlined,
   EditOutlined,
   FilterOutlined,
-  FolderOpenOutlined
+  FolderOpenOutlined,
+  SwapOutlined
 } from '@ant-design/icons';
 import api from '../api';
 import SplitPayment from '../components/SplitPayment';
 import BarcodePrintModal from '../components/BarcodePrintModal';
 import BarcodeImage from '../components/BarcodeImage';
+import DispatchNoteA4 from '../components/DispatchNoteA4';
 import { printHtmlContent } from '../utils/printUtils';
 import { generateValidEAN13 } from '../utils/barcode';
 import yokaLogo from '../assets/yokaStoreTransparent.png';
@@ -94,7 +97,8 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
   const [search, setSearch] = useState('');
   const [supplierFilter, setSupplierFilter] = useState('');
   const [branchFilter, setBranchFilter] = useState('');
-  const [pagination, setPagination] = useState({ current: 1, pageSize: 1000, total: 0 });
+  const [pagination, setPagination] = useState({ current: 1, pageSize: 25, total: 0 });
+  const debouncedSearch = useDebounce(search, 300);
 
   // Lookup data
   const [suppliersList, setSuppliersList] = useState([]);
@@ -176,7 +180,8 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
   const [returnsList, setReturnsList] = useState([]);
   const [returnsLoading, setReturnsLoading] = useState(false);
   const [returnsSearch, setReturnsSearch] = useState('');
-  const [returnsPagination, setReturnsPagination] = useState({ current: 1, pageSize: 1000, total: 0 });
+  const [returnsPagination, setReturnsPagination] = useState({ current: 1, pageSize: 25, total: 0 });
+  const debouncedReturnsSearch = useDebounce(returnsSearch, 300);
 
   // 2.1 Standalone Return Invoice Drawer State (WITHOUT needing past invoice)
   const [isStandaloneReturnOpen, setIsStandaloneReturnOpen] = useState(false);
@@ -200,6 +205,19 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
   const [linkedReason, setLinkedReason] = useState('');
   const [linkedSubmitting, setLinkedSubmitting] = useState(false);
 
+  // 2.3 Quick Dispatch / Transfer Entire Invoice to Branch Modal State
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [transferInvoice, setTransferInvoice] = useState(null);
+  const [transferItems, setTransferItems] = useState([]);
+  const [transferToBranchId, setTransferToBranchId] = useState(null);
+  const [transferDate, setTransferDate] = useState(new Date().toISOString().split('T')[0]);
+  const [transferDriverName, setTransferDriverName] = useState('');
+  const [transferVehicleNumber, setTransferVehicleNumber] = useState('');
+  const [transferNotes, setTransferNotes] = useState('');
+  const [transferSubmitting, setTransferSubmitting] = useState(false);
+  const [dispatchPrintModalOpen, setDispatchPrintModalOpen] = useState(false);
+  const [createdTransferForPrint, setCreatedTransferForPrint] = useState(null);
+
   // View Return Details Modal
   const [selectedReturn, setSelectedReturn] = useState(null);
   const [returnDetailsOpen, setReturnDetailsOpen] = useState(false);
@@ -210,6 +228,7 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
   const [f1SearchTarget, setF1SearchTarget] = useState('invoice'); // 'invoice' | 'return'
   const [f1TargetItemKey, setF1TargetItemKey] = useState(null);
   const [f1SearchQuery, setF1SearchQuery] = useState('');
+  const debouncedF1Search = useDebounce(f1SearchQuery, 250);
   const [f1CategoryFilter, setF1CategoryFilter] = useState('all');
   const [f1SearchResults, setF1SearchResults] = useState([]);
   const [f1Loading, setF1Loading] = useState(false);
@@ -225,14 +244,14 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
   const printReturnAreaRef = useRef(null);
 
   // Data Fetching
-  const fetchInvoices = async (page = 1) => {
+  const fetchInvoices = async (page = 1, pageSize = pagination.pageSize) => {
     setLoading(true);
     try {
       const res = await api.get('/api/swm/purchases', {
         params: {
           page,
-          limit: pagination.pageSize,
-          search: search || undefined,
+          limit: pageSize,
+          search: debouncedSearch || undefined,
           supplier_id: supplierFilter || undefined,
           branch_id: branchFilter || undefined
         }
@@ -242,6 +261,7 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
         setPagination(prev => ({
           ...prev,
           current: res.data.meta.page,
+          pageSize,
           total: res.data.meta.total
         }));
       }
@@ -252,14 +272,14 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
     }
   };
 
-  const fetchReturns = async (page = 1) => {
+  const fetchReturns = async (page = 1, pageSize = returnsPagination.pageSize) => {
     setReturnsLoading(true);
     try {
       const res = await api.get('/api/swm/purchases/returns', {
         params: {
           page,
-          limit: returnsPagination.pageSize,
-          search: returnsSearch || undefined,
+          limit: pageSize,
+          search: debouncedReturnsSearch || undefined,
           supplier_id: supplierFilter || undefined,
           branch_id: branchFilter || undefined
         }
@@ -269,6 +289,7 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
         setReturnsPagination(prev => ({
           ...prev,
           current: res.data.meta.page,
+          pageSize,
           total: res.data.meta.total
         }));
       }
@@ -336,10 +357,16 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
   };
 
   useEffect(() => {
-    fetchInvoices(1);
-    fetchReturns(1);
     fetchLookups();
-  }, [search, returnsSearch, supplierFilter, branchFilter]);
+  }, []);
+
+  useEffect(() => {
+    fetchInvoices(1);
+  }, [debouncedSearch, supplierFilter, branchFilter]);
+
+  useEffect(() => {
+    fetchReturns(1);
+  }, [debouncedReturnsSearch, supplierFilter, branchFilter]);
 
   // ==========================================
   // 1. PURCHASE INVOICE HANDLERS
@@ -706,9 +733,14 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
     fetchF1ModalCatalog(f1SearchQuery, catId);
   };
 
+  useEffect(() => {
+    if (f1ModalOpen) {
+      fetchF1ModalCatalog(debouncedF1Search, f1CategoryFilter);
+    }
+  }, [debouncedF1Search, f1ModalOpen]);
+
   const handleF1SearchQueryChange = (val) => {
     setF1SearchQuery(val);
-    fetchF1ModalCatalog(val, f1CategoryFilter);
   };
 
   const handleSelectProductFromF1Modal = async (prod) => {
@@ -1904,6 +1936,110 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
     }
   };
 
+  // ==============================================================
+  // 3.5 TRANSFER ENTIRE INVOICE TO BRANCH (إذن صرف)
+  // ==============================================================
+
+  const handleOpenTransferModal = async (invoice) => {
+    try {
+      const res = await api.get(`/api/swm/purchases/${invoice.id}`);
+      if (!res.data.success) {
+        return message.error('فشل في تحميل بيانات الفاتورة لإعداد إذن الصرف');
+      }
+
+      const invData = res.data.data;
+      const mergedMap = new Map();
+
+      for (const it of invData.items || []) {
+        const orig = parseInt(it.quantity, 10) || 0;
+        const returned = parseInt(it.returned_quantity, 10) || 0;
+        const availableToTransfer = Math.max(0, orig - returned);
+        if (availableToTransfer <= 0) continue;
+
+        const key = `${it.product_id}_${it.variant_id || 'base'}`;
+        if (mergedMap.has(key)) {
+          mergedMap.get(key).quantity += availableToTransfer;
+        } else {
+          mergedMap.set(key, {
+            key,
+            product_id: it.product_id,
+            variant_id: it.variant_id || null,
+            product_name: it.product_name,
+            product_code: it.product_code,
+            color: it.color,
+            size: it.size,
+            barcode: it.barcode,
+            quantity: availableToTransfer
+          });
+        }
+      }
+
+      const itemsToTransfer = Array.from(mergedMap.values());
+      if (itemsToTransfer.length === 0) {
+        return message.warning('لا توجد كميات متاحة للصرف في هذه الفاتورة (تم إرجاعها بالكامل)');
+      }
+
+      setTransferInvoice(invData);
+      setTransferItems(itemsToTransfer);
+      setTransferToBranchId(null);
+      setTransferDate(new Date().toISOString().split('T')[0]);
+      setTransferDriverName('');
+      setTransferVehicleNumber('');
+      setTransferNotes(`صرف كامل فاتورة مشتريات رقم ${invData.invoice_number}`);
+      setTransferModalOpen(true);
+    } catch (err) {
+      message.error(err.response?.data?.message || 'حدث خطأ أثناء تحميل أصناف الفاتورة');
+    }
+  };
+
+  const handleSubmitInvoiceTransfer = async () => {
+    if (!transferInvoice) return;
+    if (!transferToBranchId) {
+      return message.error('يرجى اختيار الفرع المستقبِل للبضاعة');
+    }
+    if (transferToBranchId === transferInvoice.warehouse_branch_id) {
+      return message.error('لا يمكن الصرف لنفس المخزن المُرسِل');
+    }
+
+    setTransferSubmitting(true);
+    try {
+      const payload = {
+        from_branch_id: transferInvoice.warehouse_branch_id,
+        to_branch_id: transferToBranchId,
+        transfer_date: transferDate || undefined,
+        driver_name: transferDriverName || undefined,
+        vehicle_number: transferVehicleNumber || undefined,
+        notes: transferNotes || undefined,
+        items: transferItems.map((item) => ({
+          product_id: item.product_id,
+          variant_id: item.variant_id,
+          quantity: item.quantity,
+          product_name: item.product_name,
+          product_code: item.product_code
+        }))
+      };
+
+      const res = await api.post('/api/swm/transfers', payload);
+      if (res.data.success) {
+        message.success(res.data.message || 'تم تنفيذ إذن الصرف ونقل الفاتورة بنجاح');
+        setTransferModalOpen(false);
+
+        const createdTransfer = res.data.data;
+        try {
+          const printRes = await api.get(`/api/swm/transfers/${createdTransfer.id}`);
+          setCreatedTransferForPrint(printRes.data.success ? printRes.data.data : createdTransfer);
+        } catch {
+          setCreatedTransferForPrint(createdTransfer);
+        }
+        setDispatchPrintModalOpen(true);
+      }
+    } catch (err) {
+      message.error(err.response?.data?.message || 'فشل في تنفيذ إذن الصرف');
+    } finally {
+      setTransferSubmitting(false);
+    }
+  };
+
   const calculatedLinkedTotal = linkedItems.reduce((sum, it) => {
     const qty = parseInt(it.return_qty, 10) || 0;
     const cost = parseFloat(it.unit_cost) || 0;
@@ -2063,95 +2199,100 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
   // Table Columns
   const invoiceColumns = [
     {
-      title: 'رقم الفاتورة',
+      title: 'الفاتورة والتاريخ',
       dataIndex: 'invoice_number',
       key: 'invoice_number',
-      render: (num) => (
-        <span
-          style={{
-            backgroundColor: '#0F172A',
-            color: '#DFCA95',
-            border: '1px solid #C8A45C',
-            padding: '3px 8px',
-            borderRadius: 6,
-            fontFamily: 'monospace',
-            fontWeight: 800,
-            fontSize: 12.5,
-            display: 'inline-block'
-          }}
-        >
-          {num}
-        </span>
+      width: 145,
+      render: (num, r) => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+          <span
+            style={{
+              backgroundColor: '#0F172A',
+              color: '#DFCA95',
+              border: '1px solid #C8A45C',
+              padding: '2px 7px',
+              borderRadius: 5,
+              fontFamily: 'monospace',
+              fontWeight: 700,
+              fontSize: 11.5,
+              display: 'inline-block',
+              width: 'fit-content'
+            }}
+          >
+            {num}
+          </span>
+          <span style={{ color: '#64748b', fontWeight: 600, fontSize: 11 }}>
+            {new Date(r.invoice_date).toLocaleDateString('ar-EG')}
+          </span>
+        </div>
       )
     },
     {
       title: 'المورد',
       dataIndex: 'supplier_name',
       key: 'supplier_name',
+      ellipsis: true,
       render: (name, r) => (
-        <div>
-          <div style={{ fontWeight: 800, color: '#0F172A', fontSize: 13.5 }}>{name}</div>
+        <div style={{ lineHeight: 1.3 }}>
+          <div style={{ fontWeight: 700, color: '#0F172A', fontSize: 12.5 }}>{name}</div>
           {r.supplier_code && (
-            <Tag color="cyan" style={{ fontSize: 10.5, borderRadius: 4, margin: '3px 0 0', fontWeight: 600 }}>
+            <Text type="secondary" style={{ fontSize: 11, fontFamily: 'monospace' }}>
               {r.supplier_code}
-            </Tag>
+            </Text>
           )}
         </div>
       )
     },
     {
-      title: 'المستودع المستلم',
+      title: 'المستودع',
       dataIndex: 'warehouse_name',
       key: 'warehouse_name',
+      width: 125,
       render: (w) => (
-        <Tag color="blue" style={{ fontSize: 12, padding: '2px 8px', borderRadius: 6, fontWeight: 700 }}>
+        <Tag color="blue" style={{ fontSize: 11, padding: '1px 7px', borderRadius: 5, fontWeight: 600, margin: 0 }}>
           {w || 'الفرع الرئيسي'}
         </Tag>
       )
     },
     {
-      title: 'تاريخ الفاتورة',
-      dataIndex: 'invoice_date',
-      key: 'invoice_date',
-      render: (d) => (
-        <span style={{ color: '#334155', fontWeight: 600, fontSize: 12.5 }}>
-          {new Date(d).toLocaleDateString('ar-EG')}
-        </span>
-      )
-    },
-    {
-      title: 'إجمالي الأصناف',
+      title: 'الأصناف',
       dataIndex: 'items_count',
       key: 'items_count',
+      width: 115,
+      align: 'center',
       render: (cnt, r) => (
-        <Tag color="purple" style={{ fontSize: 12, borderRadius: 6, fontWeight: 700, padding: '2px 8px' }}>
-          {cnt} صنف ({r.total_units} قطعة)
+        <Tag color="purple" style={{ fontSize: 11, borderRadius: 5, fontWeight: 600, padding: '1px 7px', margin: 0 }}>
+          {cnt} صنف ({r.total_units})
         </Tag>
       )
     },
     {
-      title: 'القيمة الإجمالية',
+      title: 'الإجمالي',
       dataIndex: 'final_amount',
       key: 'final_amount',
+      width: 115,
+      align: 'center',
       render: (val) => (
-        <span style={{ fontWeight: 800, color: '#0F172A', fontSize: 14 }}>
+        <span style={{ fontWeight: 800, color: '#0F172A', fontSize: 12.5, whiteSpace: 'nowrap' }}>
           {parseFloat(val).toLocaleString()} ج.م
         </span>
       )
     },
     {
-      title: 'حالة السداد',
+      title: 'السداد',
       dataIndex: 'payment_status',
       key: 'payment_status',
+      width: 135,
+      align: 'center',
       render: (st, r) => {
         const map = {
           paid: { label: 'مسدد بالكامل', color: 'success' },
-          partial: { label: `مسدد جزئياً (${parseFloat(r.paid_amount || 0).toLocaleString()} ج.م)`, color: 'warning' },
-          unpaid: { label: 'آجل (غير مسدد)', color: 'error' }
+          partial: { label: `جزئي (${parseFloat(r.paid_amount || 0).toLocaleString()})`, color: 'warning' },
+          unpaid: { label: 'آجل', color: 'error' }
         };
         const item = map[st] || { label: st, color: 'default' };
         return (
-          <Tag color={item.color} style={{ fontSize: 12, borderRadius: 6, fontWeight: 700, padding: '3px 10px' }}>
+          <Tag color={item.color} style={{ fontSize: 11, borderRadius: 5, fontWeight: 600, padding: '1px 7px', margin: 0 }}>
             {item.label}
           </Tag>
         );
@@ -2160,25 +2301,41 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
     {
       title: 'إجراءات',
       key: 'actions',
+      width: 235,
+      align: 'center',
       render: (_, record) => (
-        <Space size="small">
-          <Button
-            size="middle"
-            icon={<EyeOutlined />}
-            onClick={() => handleViewDetails(record)}
-            style={{ borderRadius: 6, fontWeight: 600 }}
-          >
-            عرض الفاتورة
-          </Button>
-          <Button
-            size="middle"
-            danger
-            icon={<RollbackOutlined />}
-            onClick={() => handleOpenLinkedReturnModal(record)}
-            style={{ borderRadius: 6, fontWeight: 600 }}
-          >
-            إرجاع للمورد
-          </Button>
+        <Space size={4} wrap={false}>
+          <Tooltip title="عرض تفاصيل الفاتورة وطباعتها">
+            <Button
+              size="small"
+              icon={<EyeOutlined />}
+              onClick={() => handleViewDetails(record)}
+              style={{ borderRadius: 5, fontWeight: 600, fontSize: 11.5 }}
+            >
+              عرض
+            </Button>
+          </Tooltip>
+          <Tooltip title="تحويل كامل الفاتورة لفرع آخر (إذن صرف)">
+            <Button
+              size="small"
+              icon={<SwapOutlined />}
+              onClick={() => handleOpenTransferModal(record)}
+              style={{ borderRadius: 5, fontWeight: 600, fontSize: 11.5, color: '#0369a1', borderColor: '#bae6fd', background: '#f0f9ff' }}
+            >
+              إذن صرف
+            </Button>
+          </Tooltip>
+          <Tooltip title="تسجيل مرتجع للمورد">
+            <Button
+              size="small"
+              danger
+              icon={<RollbackOutlined />}
+              onClick={() => handleOpenLinkedReturnModal(record)}
+              style={{ borderRadius: 5, fontWeight: 600, fontSize: 11.5 }}
+            >
+              إرجاع
+            </Button>
+          </Tooltip>
         </Space>
       )
     }
@@ -2372,14 +2529,22 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
                   </Row>
                 </Card>
 
-                <Card styles={{ body: { padding: 0 } }}>
+                <Card styles={{ body: { padding: 0, overflowX: 'auto' } }}>
                   <Table
-                    className="swm-separated-table"
+                    className="swm-separated-table swm-compact-table"
+                    size="small"
                     columns={invoiceColumns}
                     dataSource={invoices}
                     rowKey="id"
                     loading={loading}
-                    pagination={false}
+                    pagination={{
+                      current: pagination.current,
+                      pageSize: pagination.pageSize,
+                      total: pagination.total,
+                      showSizeChanger: true,
+                      pageSizeOptions: ['15', '25', '50', '100'],
+                      onChange: (p, ps) => fetchInvoices(p, ps)
+                    }}
                   />
                 </Card>
               </div>
@@ -2459,7 +2624,14 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
                     dataSource={returnsList}
                     rowKey="id"
                     loading={returnsLoading}
-                    pagination={false}
+                    pagination={{
+                      current: returnsPagination.current,
+                      pageSize: returnsPagination.pageSize,
+                      total: returnsPagination.total,
+                      showSizeChanger: true,
+                      pageSizeOptions: ['15', '25', '50', '100'],
+                      onChange: (p, ps) => fetchReturns(p, ps)
+                    }}
                   />
                 </Card>
               </div>
@@ -3975,6 +4147,16 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
                 طباعة باركود البضاعة
               </Button>
               <Button
+                icon={<SwapOutlined />}
+                onClick={() => {
+                  setDetailsOpen(false);
+                  handleOpenTransferModal(selectedInvoice);
+                }}
+                style={{ color: '#0369a1', borderColor: '#bae6fd', background: '#f0f9ff' }}
+              >
+                إذن صرف للفرع
+              </Button>
+              <Button
                 danger
                 icon={<RollbackOutlined />}
                 onClick={() => {
@@ -4007,6 +4189,17 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
             style={{ color: '#0f766e', borderColor: '#0f766e' }}
           >
             طباعة ملصقات الباركود
+          </Button>,
+          <Button
+            key="transfer"
+            icon={<SwapOutlined />}
+            onClick={() => {
+              setDetailsOpen(false);
+              handleOpenTransferModal(selectedInvoice);
+            }}
+            style={{ color: '#0369a1', borderColor: '#bae6fd', background: '#f0f9ff' }}
+          >
+            إذن صرف للفرع
           </Button>,
           <Button
             key="return"
@@ -5572,6 +5765,173 @@ export default function Purchases({ autoOpenCreate, onResetAction }) {
             </div>
           </div>
         </div>
+      </Modal>
+
+      {/* ========================================================================= */}
+      {/* TRANSFER ENTIRE INVOICE TO BRANCH MODAL (إذن صرف) */}
+      {/* ========================================================================= */}
+      <Modal
+        title={
+          <Space>
+            <SwapOutlined style={{ color: '#0369a1' }} />
+            <span>إذن صرف كامل فاتورة المشتريات: {transferInvoice?.invoice_number || ''}</span>
+          </Space>
+        }
+        open={transferModalOpen}
+        onCancel={() => !transferSubmitting && setTransferModalOpen(false)}
+        width={780}
+        destroyOnHidden
+        footer={[
+          <Button key="cancel" onClick={() => setTransferModalOpen(false)} disabled={transferSubmitting}>
+            إلغاء
+          </Button>,
+          <Button
+            key="submit"
+            type="primary"
+            icon={<CheckOutlined />}
+            loading={transferSubmitting}
+            onClick={handleSubmitInvoiceTransfer}
+            style={{ backgroundColor: '#0369a1', borderColor: '#0369a1', fontWeight: 700 }}
+          >
+            اعتماد إذن الصرف والطباعة
+          </Button>
+        ]}
+      >
+        {transferInvoice && (
+          <div style={{ direction: 'rtl' }}>
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 14 }}
+              message="سيتم خصم جميع أصناف وكميات الفاتورة تلقائياً من المخزن المُرسِل وإضافتها لمخزن الفرع المستقبِل، ثم فتح نافذة طباعة إذن الصرف."
+            />
+
+            <Row gutter={[12, 12]} style={{ marginBottom: 14 }}>
+              <Col xs={24} sm={12}>
+                <Text strong style={{ display: 'block', marginBottom: 4 }}>من المخزن / الفرع (المُرسِل):</Text>
+                <Input
+                  value={transferInvoice.warehouse_name || `فرع #${transferInvoice.warehouse_branch_id}`}
+                  disabled
+                  style={{ fontWeight: 700, color: '#0f172a' }}
+                />
+              </Col>
+              <Col xs={24} sm={12}>
+                <Text strong style={{ display: 'block', marginBottom: 4 }}>إلى الفرع (المُستقبِل) *:</Text>
+                <Select
+                  showSearch
+                  optionFilterProp="children"
+                  placeholder="اختر الفرع المستقبِل"
+                  style={{ width: '100%' }}
+                  value={transferToBranchId}
+                  onChange={setTransferToBranchId}
+                >
+                  {branchesList
+                    .filter((b) => b.id !== transferInvoice.warehouse_branch_id)
+                    .map((b) => (
+                      <Option key={b.id} value={b.id}>
+                        {b.branch_name} {b.branch_code ? `(${b.branch_code})` : ''}
+                      </Option>
+                    ))}
+                </Select>
+              </Col>
+              <Col xs={24} sm={8}>
+                <Text strong style={{ display: 'block', marginBottom: 4 }}>تاريخ الصرف:</Text>
+                <Input
+                  type="date"
+                  value={transferDate}
+                  onChange={(e) => setTransferDate(e.target.value)}
+                />
+              </Col>
+              <Col xs={24} sm={8}>
+                <Text strong style={{ display: 'block', marginBottom: 4 }}>السائق / المندوب (اختياري):</Text>
+                <Input
+                  placeholder="اسم السائق أو المندوب"
+                  value={transferDriverName}
+                  onChange={(e) => setTransferDriverName(e.target.value)}
+                />
+              </Col>
+              <Col xs={24} sm={8}>
+                <Text strong style={{ display: 'block', marginBottom: 4 }}>رقم السيارة (اختياري):</Text>
+                <Input
+                  placeholder="رقم اللوحة"
+                  value={transferVehicleNumber}
+                  onChange={(e) => setTransferVehicleNumber(e.target.value)}
+                />
+              </Col>
+              <Col xs={24}>
+                <Text strong style={{ display: 'block', marginBottom: 4 }}>ملاحظات:</Text>
+                <Input
+                  placeholder="ملاحظات إذن الصرف"
+                  value={transferNotes}
+                  onChange={(e) => setTransferNotes(e.target.value)}
+                />
+              </Col>
+            </Row>
+
+            <Table
+              dataSource={transferItems}
+              rowKey="key"
+              size="small"
+              pagination={false}
+              scroll={{ y: 260 }}
+              summary={(pageData) => {
+                const totalQty = pageData.reduce((s, r) => s + (r.quantity || 0), 0);
+                return (
+                  <Table.Summary.Row>
+                    <Table.Summary.Cell index={0} colSpan={3}>
+                      <Text strong>الإجمالي ({pageData.length} صنف)</Text>
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={3} align="center">
+                      <Tag color="blue" style={{ fontWeight: 700, fontSize: 13 }}>{totalQty} قطعة</Tag>
+                    </Table.Summary.Cell>
+                  </Table.Summary.Row>
+                );
+              }}
+              columns={[
+                {
+                  title: 'الكود / الباركود',
+                  dataIndex: 'product_code',
+                  width: 140,
+                  render: (code, r) => <Text code>{r.barcode || code || '-'}</Text>
+                },
+                {
+                  title: 'الصنف',
+                  dataIndex: 'product_name',
+                  render: (name) => <Text strong>{name}</Text>
+                },
+                {
+                  title: 'اللون / المقاس',
+                  key: 'variant',
+                  width: 150,
+                  render: (_, r) => (r.color || r.size) ? `${r.color || '-'} / ${r.size || '-'}` : '-'
+                },
+                {
+                  title: 'الكمية المصروفة',
+                  dataIndex: 'quantity',
+                  width: 120,
+                  align: 'center',
+                  render: (qty) => <Tag color="geekblue" style={{ fontWeight: 700 }}>{qty}</Tag>
+                }
+              ]}
+            />
+          </div>
+        )}
+      </Modal>
+
+      {/* ========================================================================= */}
+      {/* PRINTABLE A4 DISPATCH NOTE MODAL (AFTER INVOICE TRANSFER) */}
+      {/* ========================================================================= */}
+      <Modal
+        open={dispatchPrintModalOpen}
+        onCancel={() => setDispatchPrintModalOpen(false)}
+        footer={null}
+        width={850}
+        destroyOnHidden
+      >
+        <DispatchNoteA4
+          transfer={createdTransferForPrint}
+          onClose={() => setDispatchPrintModalOpen(false)}
+        />
       </Modal>
     </div>
   );

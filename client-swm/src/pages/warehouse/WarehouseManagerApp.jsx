@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import { useNavigate, useLocation, Navigate } from 'react-router-dom';
 import {
   Layout,
@@ -15,7 +15,8 @@ import {
   Badge,
   Result,
   Drawer,
-  Dropdown
+  Dropdown,
+  Grid
 } from 'antd';
 import {
   Compass,
@@ -46,16 +47,22 @@ import ScrollToTopTabs from '../../components/ScrollToTopTabs';
 import api from '../../api';
 import yokaLogo from '../../assets/yokaStoreTransparent.png';
 
-// Sub-Pages
-import GroupsAndItems from '../GroupsAndItems';
-import ColorsAndSizes from './ColorsAndSizes';
-import StockAudit from '../StockAudit';
-import Transfers from '../Transfers';
-import Purchases from '../Purchases';
-import Suppliers from '../Suppliers';
-import SellerPayrollAndExpenseCategoriesCards from '../../components/SellerPayrollAndExpenseCategoriesCards';
-import Branches from '../Branches';
-import UsersPage from '../Users';
+// Sub-Pages (lazy loaded per tab)
+const GroupsAndItems = lazy(() => import('../GroupsAndItems'));
+const ColorsAndSizes = lazy(() => import('./ColorsAndSizes'));
+const StockAudit = lazy(() => import('../StockAudit'));
+const Transfers = lazy(() => import('../Transfers'));
+const Purchases = lazy(() => import('../Purchases'));
+const Suppliers = lazy(() => import('../Suppliers'));
+const SellerPayrollAndExpenseCategoriesCards = lazy(() => import('../../components/SellerPayrollAndExpenseCategoriesCards'));
+const Branches = lazy(() => import('../Branches'));
+const UsersPage = lazy(() => import('../Users'));
+
+const TabLoader = (
+  <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 320 }}>
+    <Spin size="large" />
+  </div>
+);
 
 const { Header, Content } = Layout;
 const { Title, Text, Paragraph } = Typography;
@@ -68,16 +75,9 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
   const [loadingPerms, setLoadingPerms] = useState(!currentUser?.wmPermissions);
   const [tabExtra, setTabExtra] = useState(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [windowWidth, setWindowWidth] = useState(typeof window !== 'undefined' ? window.innerWidth : 1200);
-
-  useEffect(() => {
-    const handleResize = () => setWindowWidth(window.innerWidth);
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  const isMobile = windowWidth < 768;
-  const isTablet = windowWidth >= 768 && windowWidth < 1024;
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
+  const isTablet = Boolean(screens.md && !screens.lg);
 
   // Sync latest permissions from API
   useEffect(() => {
@@ -994,7 +994,7 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
             }
           />
         ) : (
-          <>
+          <Suspense fallback={TabLoader}>
             {/* 1. إدارة المخزون والأصناف */}
             {activeTab === 'groups_items' && (
               <GroupsAndItems
@@ -1053,7 +1053,7 @@ export default function WarehouseManagerApp({ currentUser, onLogout }) {
                 onResetAction={() => setTabExtra(null)}
               />
             )}
-          </>
+          </Suspense>
         )}
       </Content>
     </Layout>

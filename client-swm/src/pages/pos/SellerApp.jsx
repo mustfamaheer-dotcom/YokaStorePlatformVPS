@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, Tag, Typography } from 'antd';
+import { Button, Tag, Typography, Spin, Grid } from 'antd';
 import {
   ShoppingCart,
   ScanLine,
@@ -22,14 +22,20 @@ import {
   BarChart3,
   ArrowLeft
 } from 'lucide-react';
-import POS from '../POS';
-import ExpensesSelection from '../ExpensesSelection';
-import Expenses from '../Expenses';
-import DailyShift from '../DailyShift';
+const POS = lazy(() => import('../POS'));
+const ExpensesSelection = lazy(() => import('../ExpensesSelection'));
+const Expenses = lazy(() => import('../Expenses'));
+const DailyShift = lazy(() => import('../DailyShift'));
 import SupervisorUnlockModal from '../../components/SupervisorUnlockModal';
 import ExitBackupModal from '../../components/ExitBackupModal';
 import api from '../../api';
 import yokaLogo from '../../assets/yokaStoreTransparent.png';
+
+const TabLoader = (
+  <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 320 }}>
+    <Spin size="large" />
+  </div>
+);
 
 const { Title, Text, Paragraph } = Typography;
 
@@ -45,16 +51,9 @@ export default function SellerApp({ currentUser, onSwitchToAdmin, onLogout, onSu
   const [supervisorModalOpen, setSupervisorModalOpen] = useState(false);
   const [exitBackupModalOpen, setExitBackupModalOpen] = useState(false);
   const [stockAlertsCount, setStockAlertsCount] = useState(0);
-  const [windowWidth, setWindowWidth] = useState(typeof window !== 'undefined' ? window.innerWidth : 1200);
-
-  useEffect(() => {
-    const handleResize = () => setWindowWidth(window.innerWidth);
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  const isMobile = windowWidth < 768;
-  const isTablet = windowWidth >= 768 && windowWidth < 1024;
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
+  const isTablet = Boolean(screens.md && !screens.lg);
 
   useEffect(() => {
     setActiveUser(currentUser);
@@ -511,12 +510,14 @@ export default function SellerApp({ currentUser, onSwitchToAdmin, onLogout, onSu
                 العودة للوحة الرئيسية
               </Button>
             </div>
+            <Suspense fallback={TabLoader}>
             <POS
               currentUser={activeUser}
               initialInvoiceType={posMode}
               tabExtra={tabExtra}
               onNavigate={handleNavigateSeller}
             />
+            </Suspense>
           </div>
         )}
 
@@ -532,10 +533,12 @@ export default function SellerApp({ currentUser, onSwitchToAdmin, onLogout, onSu
                 العودة للوحة الرئيسية
               </Button>
             </div>
+            <Suspense fallback={TabLoader}>
             <ExpensesSelection
               currentUser={activeUser}
               onNavigate={handleNavigateSeller}
             />
+            </Suspense>
           </div>
         )}
 
@@ -551,12 +554,14 @@ export default function SellerApp({ currentUser, onSwitchToAdmin, onLogout, onSu
                 العودة للوحة الرئيسية
               </Button>
             </div>
+            <Suspense fallback={TabLoader}>
             <Expenses
               currentUser={activeUser}
               onNavigate={handleNavigateSeller}
               tabExtra={tabExtra}
               onResetTabExtra={() => setTabExtra(null)}
             />
+            </Suspense>
           </div>
         )}
 
@@ -572,10 +577,12 @@ export default function SellerApp({ currentUser, onSwitchToAdmin, onLogout, onSu
                 العودة للوحة الرئيسية
               </Button>
             </div>
+            <Suspense fallback={TabLoader}>
             <DailyShift
               currentUser={activeUser}
               onNavigate={handleNavigateSeller}
             />
+            </Suspense>
           </div>
         )}
       </main>

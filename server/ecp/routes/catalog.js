@@ -309,6 +309,12 @@ router.get('/branches', async (req, res) => {
 router.get('/:slug', async (req, res) => {
   try {
     const { slug } = req.params;
+    const cacheKey = `ecp:cache:product:${slug}`;
+    const cached = await redis.get(cacheKey);
+    if (cached) {
+      res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+      return res.json({ success: true, data: JSON.parse(cached), cached: true });
+    }
 
     // Check slug or ID
     const isId = /^\d+$/.test(slug);
@@ -354,16 +360,19 @@ router.get('/:slug', async (req, res) => {
       ? variants.reduce((sum, v) => sum + parseInt(v.available_qty || 0, 10), 0)
       : parseInt(product.base_stock, 10);
 
+    const payload = {
+      ...product,
+      total_stock: totalStock,
+      variants,
+      colors,
+      sizes
+    };
+    await redis.setex(cacheKey, 120, JSON.stringify(payload));
+
     res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     return res.json({
       success: true,
-      data: {
-        ...product,
-        total_stock: totalStock,
-        variants,
-        colors,
-        sizes
-      }
+      data: payload
     });
   } catch (err) {
     console.error('ECP product detail error:', err);

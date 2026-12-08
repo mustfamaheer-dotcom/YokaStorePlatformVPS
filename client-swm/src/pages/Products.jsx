@@ -518,13 +518,16 @@ export default function Products({ currentUser, autoOpenCreate, onResetAction })
   };
 
   const handleToggleEcom = async (record, checked) => {
+    setProducts((prev) => prev.map((p) => (p.id === record.id ? { ...p, is_ecom_listed: checked } : p)));
     try {
       const res = await api.put(`/api/swm/products/${record.id}`, { is_ecom_listed: checked });
       if (res.data.success) {
         message.success(checked ? 'تم تفعيل عرض المنتج في المتجر (ECP)' : 'تم إخفاء المنتج من المتجر (ECP)');
-        fetchProducts();
+      } else {
+        setProducts((prev) => prev.map((p) => (p.id === record.id ? { ...p, is_ecom_listed: !checked } : p)));
       }
     } catch (err) {
+      setProducts((prev) => prev.map((p) => (p.id === record.id ? { ...p, is_ecom_listed: !checked } : p)));
       message.error(err.response?.data?.message || 'فشل تغيير حالة عرض المنتج');
     }
   };

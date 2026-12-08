@@ -221,6 +221,7 @@ export default function App() {
         visible={cartDrawerVisible}
         onClose={() => setCartDrawerVisible(false)}
         cart={cart}
+        setCart={setCart}
         onRefreshCart={fetchCart}
       />
 

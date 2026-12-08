@@ -28,16 +28,27 @@ async function checkProductHistory(productId, executeQuery = query) {
     `SELECT 1 FROM inventory_balances WHERE product_id = $1 AND (available_qty > 0 OR reserved_qty > 0) LIMIT 1`
   ];
 
+  if (executeQuery === query) {
+    const results = await Promise.all(
+      checks.map(async (sql) => {
+        try {
+          const res = await executeQuery(sql, [productId]);
+          const rows = res.rows || res;
+          return Boolean(rows && rows.length > 0);
+        } catch (e) {
+          return false;
+        }
+      })
+    );
+    return results.some(Boolean);
+  }
+
   for (const sql of checks) {
     try {
       const res = await executeQuery(sql, [productId]);
       const rows = res.rows || res;
-      if (rows && rows.length > 0) {
-        return true;
-      }
-    } catch (e) {
-      // Table or column might not exist or error, continue checking
-    }
+      if (rows && rows.length > 0) return true;
+    } catch (e) {}
   }
   return false;
 }
@@ -58,16 +69,27 @@ async function checkVariantHistory(variantId, executeQuery = query) {
     `SELECT 1 FROM inventory_balances WHERE variant_id = $1 AND (available_qty > 0 OR reserved_qty > 0) LIMIT 1`
   ];
 
+  if (executeQuery === query) {
+    const results = await Promise.all(
+      checks.map(async (sql) => {
+        try {
+          const res = await executeQuery(sql, [variantId]);
+          const rows = res.rows || res;
+          return Boolean(rows && rows.length > 0);
+        } catch (e) {
+          return false;
+        }
+      })
+    );
+    return results.some(Boolean);
+  }
+
   for (const sql of checks) {
     try {
       const res = await executeQuery(sql, [variantId]);
       const rows = res.rows || res;
-      if (rows && rows.length > 0) {
-        return true;
-      }
-    } catch (e) {
-      // Ignore
-    }
+      if (rows && rows.length > 0) return true;
+    } catch (e) {}
   }
   return false;
 }
@@ -128,10 +150,8 @@ router.get('/', requireAuth, async (req, res) => {
       pIdx++;
     }
 
-    // Query Total Count (fast index count)
+    // Query Total Count (fast index count) and Data in parallel
     const countSql = `SELECT COUNT(DISTINCT p.id) AS total FROM products p ${whereSql}`;
-    const countResult = await query(countSql, countParams);
-    const total = parseInt(countResult[0]?.total || 0, 10);
 
     // High-speed CTE pagination: filter & paginate first, then aggregate ONLY the 50 items
     const dataSql = `
@@ -180,7 +200,11 @@ router.get('/', requireAuth, async (req, res) => {
       ORDER BY fp.id DESC
     `;
 
-    const products = await query(dataSql, params);
+    const [countResult, products] = await Promise.all([
+      query(countSql, countParams),
+      query(dataSql, params)
+    ]);
+    const total = parseInt(countResult[0]?.total || 0, 10);
 
     return res.json({
       success: true,
@@ -389,54 +413,11 @@ router.get('/ecom-warehouse-stock', requireAuth, requireRole(['super_admin', 'ad
         ${havingSql}
       ) sub
     `;
-    const countResult = await query(countSql, params);
+    const [countResult, products] = await Promise.all([
+      query(countSql, params),
+      query(dataSql, params)
+    ]);
     const total = parseInt(countResult[0]?.total || 0, 10);
-
-    // Query Data
-    const dataSql = `
-      SELECT 
-        p.id,
-        p.product_code,
-        p.barcode,
-        p.product_name,
-        p.slug,
-        p.brand,
-        p.selling_price,
-        p.sale_price,
-        p.cost_price,
-        p.status,
-        p.is_ecom_listed,
-        p.is_featured,
-        p.featured_image,
-        c.category_name,
-        COALESCE(SUM(ib.available_qty), 0)::int AS warehouse_stock,
-        COUNT(DISTINCT pv.id) AS variant_count,
-        COALESCE(
-          JSON_AGG(
-            JSON_BUILD_OBJECT(
-              'variant_id', pv.id,
-              'sku', pv.variant_sku,
-              'color', pv.color,
-              'size', pv.size,
-              'available_qty', COALESCE(ib.available_qty, 0)
-            ) ORDER BY pv.id ASC
-          ) FILTER (WHERE pv.id IS NOT NULL),
-          '[]'::json
-        ) AS variants_stock
-      FROM products p
-      LEFT JOIN product_categories c ON c.id = p.category_id
-      LEFT JOIN product_variants pv ON pv.product_id = p.id
-      LEFT JOIN inventory_balances ib ON ib.product_id = p.id 
-                                     AND (ib.variant_id = pv.id OR (pv.id IS NULL AND ib.variant_id IS NULL))
-                                     AND ib.branch_id = $1
-      WHERE ${whereSql}
-      GROUP BY p.id, c.category_name
-      ${havingSql}
-      ORDER BY p.id DESC
-      LIMIT ${limitNum} OFFSET ${offset}
-    `;
-
-    const products = await query(dataSql, params);
 
     // Query high-level statistics for this warehouse
     const statsSql = `
@@ -502,10 +483,7 @@ router.patch('/:id/ecom-listing', requireAuth, requireRole(['super_admin', 'admi
 
     // Invalidate Redis cache for storefront
     try {
-      const keys = await redis.keys('ecp:cache:*');
-      if (keys && keys.length > 0) {
-        await redis.del(...keys);
-      }
+      await redis.delByPrefix('ecp:cache:');
     } catch (e) {
       // Redis optional
     }
@@ -551,10 +529,7 @@ router.patch('/batch-ecom-listing', requireAuth, requireRole(['super_admin', 'ad
 
     // Invalidate Redis cache
     try {
-      const keys = await redis.keys('ecp:cache:*');
-      if (keys && keys.length > 0) {
-        await redis.del(...keys);
-      }
+      await redis.delByPrefix('ecp:cache:');
     } catch (e) {
       // Redis optional
     }
@@ -586,31 +561,31 @@ router.patch('/batch-ecom-listing', requireAuth, requireRole(['super_admin', 'ad
 router.get('/:id', requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
-    const [product] = await query(
-      `SELECT p.*, c.category_name
-       FROM products p
-       LEFT JOIN product_categories c ON c.id = p.category_id
-       WHERE p.id = $1`,
-      [id]
-    );
+    const [[product], variants, inventory] = await Promise.all([
+      query(
+        `SELECT p.*, c.category_name
+         FROM products p
+         LEFT JOIN product_categories c ON c.id = p.category_id
+         WHERE p.id = $1`,
+        [id]
+      ),
+      query(
+        `SELECT * FROM product_variants WHERE product_id = $1 ORDER BY id ASC`,
+        [id]
+      ),
+      query(
+        `SELECT ib.*, b.branch_name, b.branch_code, v.variant_sku, v.color, v.size
+         FROM inventory_balances ib
+       JOIN branches b ON b.id = ib.branch_id
+       LEFT JOIN product_variants v ON v.id = ib.variant_id
+       WHERE ib.product_id = $1`,
+        [id]
+      )
+    ]);
 
     if (!product) {
       return res.status(404).json({ success: false, message: 'Product not found' });
     }
-
-    const variants = await query(
-      `SELECT * FROM product_variants WHERE product_id = $1 ORDER BY id ASC`,
-      [id]
-    );
-
-    const inventory = await query(
-      `SELECT ib.*, b.branch_name, b.branch_code, v.variant_sku, v.color, v.size
-       FROM inventory_balances ib
-       JOIN branches b ON b.id = ib.branch_id
-       LEFT JOIN product_variants v ON v.id = ib.variant_id
-       WHERE ib.product_id = $1`,
-      [id]
-    );
 
     return res.json({
       success: true,
@@ -1056,8 +1031,7 @@ router.put('/:id', requireAuth, requireRole(['super_admin', 'admin', 'inventory_
 
     // Invalidate Redis caches
     try {
-      const keys = await redis.keys('ecp:cache:*');
-      if (keys && keys.length > 0) await redis.del(...keys);
+      await redis.delByPrefix('ecp:cache:');
       if (old.slug) await redis.del(`ecp:seo:product:${old.slug}`);
     } catch (e) { }
 
@@ -1306,11 +1280,10 @@ router.patch('/:id/price', requireAuth, requireRole(['super_admin', 'admin', 'in
 
     // Invalidate Redis caches
     try {
-      const redis = require('../../shared/redis');
       await redis.del(`ecp:seo:product:${oldProduct.slug}`);
-      const catalogKeys = await redis.keys('ecp:catalog:*');
-      if (catalogKeys.length > 0) await redis.del(catalogKeys);
-    } catch (e) { }
+      await redis.delByPrefix('ecp:catalog:');
+      await redis.delByPrefix('ecp:cache:');
+    } catch (e) {}
 
     return res.json({
       success: true,
@@ -1484,9 +1457,8 @@ router.delete('/:id', requireAuth, requireRole(['super_admin', 'admin', 'warehou
 
     // Invalidate caches
     try {
-      const keys = await redis.keys('ecp:cache:*');
-      if (keys && keys.length > 0) await redis.del(...keys);
-    } catch (e) { }
+      await redis.delByPrefix('ecp:cache:');
+    } catch (e) {}
 
     logActivity({
       userId: req.user.id,
@@ -1534,9 +1506,8 @@ router.post('/:id/restore', requireAuth, requireRole(['super_admin', 'admin']), 
 
     // Invalidate caches
     try {
-      const keys = await redis.keys('ecp:cache:*');
-      if (keys && keys.length > 0) await redis.del(...keys);
-    } catch (e) { }
+      await redis.delByPrefix('ecp:cache:');
+    } catch (e) {}
 
     logActivity({
       userId: req.user.id,
@@ -1587,9 +1558,8 @@ router.post('/bulk-delete', requireAuth, requireRole(['super_admin', 'admin', 'w
 
     // Invalidate caches
     try {
-      const keys = await redis.keys('ecp:cache:*');
-      if (keys && keys.length > 0) await redis.del(...keys);
-    } catch (e) { }
+      await redis.delByPrefix('ecp:cache:');
+    } catch (e) {}
 
     logActivity({
       userId: req.user.id,

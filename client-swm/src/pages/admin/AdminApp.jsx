@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import { useNavigate, useLocation, Navigate } from 'react-router-dom';
 import {
   Layout,
@@ -12,7 +12,9 @@ import {
   Col,
   Dropdown,
   Drawer,
-  Tooltip
+  Tooltip,
+  Spin,
+  Grid
 } from 'antd';
 import {
   Compass,
@@ -52,29 +54,35 @@ import ScrollToTopTabs from '../../components/ScrollToTopTabs';
 import NotificationModalButton from '../../components/NotificationModalButton';
 import yokaLogo from '../../assets/yokaStoreTransparent.png';
 
-// Sub-Pages
-import Dashboard from '../Dashboard';
-import BranchesDaily from '../BranchesDaily';
-import AdminJournals from '../AdminJournals';
-import StockAudit from '../StockAudit';
-import GroupsAndItems from '../GroupsAndItems';
-import Branches from '../Branches';
-import UsersPage from '../Users';
-import Suppliers from '../Suppliers';
-import Purchases from '../Purchases';
-import Orders from '../Orders';
-import EcomAnalytics from '../EcomAnalytics';
-import DailyShift from '../DailyShift';
-import Transfers from '../Transfers';
-import TreasuryAdmin from '../TreasuryAdmin';
-import EcomInventory from '../EcomInventory';
-import SalesReportsPage from './supervisor/SalesReportsPage';
-import SellerPayrollAndExpenseCategoriesCards from '../../components/SellerPayrollAndExpenseCategoriesCards';
-import BranchShiftMonitor from '../BranchShiftMonitor';
-import Customers from '../Customers';
-import StoreSettings from '../StoreSettings';
-import LoyaltySettings from '../LoyaltySettings';
-import SalesInvoiceSettings from '../SalesInvoiceSettings';
+// Sub-Pages (lazy loaded per tab for instant initial render)
+const Dashboard = lazy(() => import('../Dashboard'));
+const BranchesDaily = lazy(() => import('../BranchesDaily'));
+const AdminJournals = lazy(() => import('../AdminJournals'));
+const StockAudit = lazy(() => import('../StockAudit'));
+const GroupsAndItems = lazy(() => import('../GroupsAndItems'));
+const Branches = lazy(() => import('../Branches'));
+const UsersPage = lazy(() => import('../Users'));
+const Suppliers = lazy(() => import('../Suppliers'));
+const Purchases = lazy(() => import('../Purchases'));
+const Orders = lazy(() => import('../Orders'));
+const EcomAnalytics = lazy(() => import('../EcomAnalytics'));
+const DailyShift = lazy(() => import('../DailyShift'));
+const Transfers = lazy(() => import('../Transfers'));
+const TreasuryAdmin = lazy(() => import('../TreasuryAdmin'));
+const EcomInventory = lazy(() => import('../EcomInventory'));
+const SalesReportsPage = lazy(() => import('./supervisor/SalesReportsPage'));
+const SellerPayrollAndExpenseCategoriesCards = lazy(() => import('../../components/SellerPayrollAndExpenseCategoriesCards'));
+const BranchShiftMonitor = lazy(() => import('../BranchShiftMonitor'));
+const Customers = lazy(() => import('../Customers'));
+const StoreSettings = lazy(() => import('../StoreSettings'));
+const LoyaltySettings = lazy(() => import('../LoyaltySettings'));
+const SalesInvoiceSettings = lazy(() => import('../SalesInvoiceSettings'));
+
+const TabLoader = (
+  <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 320 }}>
+    <Spin size="large" />
+  </div>
+);
 
 const { Header, Content } = Layout;
 const { Title, Text, Paragraph } = Typography;
@@ -92,16 +100,9 @@ export default function AdminApp({ currentUser, onSwitchToPos, onLogout }) {
   const location = useLocation();
   const [tabExtra, setTabExtra] = useState(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [windowWidth, setWindowWidth] = useState(typeof window !== 'undefined' ? window.innerWidth : 1200);
-
-  useEffect(() => {
-    const handleResize = () => setWindowWidth(window.innerWidth);
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  const isMobile = windowWidth < 768;
-  const isTablet = windowWidth >= 768 && windowWidth < 1024;
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
+  const isTablet = Boolean(screens.md && !screens.lg);
 
   const validTabs = useMemo(() => new Set([
     'home', 'hub', 'dashboard', 'kpis_dashboard', 'orders', 'purchases', 'suppliers',
@@ -1081,6 +1082,7 @@ export default function AdminApp({ currentUser, onSwitchToPos, onLogout }) {
         )}
 
         {/* 2. SUB-PAGES DIRECT CONTAINER */}
+        <Suspense fallback={TabLoader}>
         {(activeTab === 'dashboard' || activeTab === 'kpis_dashboard') && (
           <Dashboard onNavigate={handleNavigate} />
         )}
@@ -1157,6 +1159,7 @@ export default function AdminApp({ currentUser, onSwitchToPos, onLogout }) {
         {(activeTab === 'sales_settings' || activeTab === 'invoice_settings') && (
           <SalesInvoiceSettings currentUser={currentUser} onNavigate={handleNavigate} />
         )}
+        </Suspense>
       </Content>
     </Layout>
   );

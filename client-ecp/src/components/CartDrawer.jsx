@@ -16,7 +16,7 @@ import yokaLogo from '../assets/yokaStoreTransparent.png';
 const { Text, Title } = Typography;
 const { useBreakpoint } = Grid;
 
-export default function CartDrawer({ visible, onClose, cart, onRefreshCart }) {
+export default function CartDrawer({ visible, onClose, cart, setCart, onRefreshCart }) {
   const { message } = App.useApp();
   const navigate = useNavigate();
   const screens = useBreakpoint();
@@ -27,35 +27,61 @@ export default function CartDrawer({ visible, onClose, cart, onRefreshCart }) {
   const diff = Math.max(0, freeShippingThreshold - subtotal);
   const progressPct = Math.min(100, Math.round((subtotal / freeShippingThreshold) * 100));
 
+  const recomputeCart = (items) => {
+    const itemsCount = items.reduce((sum, it) => sum + (parseInt(it.quantity, 10) || 0), 0);
+    const nextSubtotal = items.reduce((sum, it) => sum + (parseFloat(it.line_total) || 0), 0);
+    return { ...cart, items, items_count: itemsCount, subtotal: nextSubtotal };
+  };
+
   const handleUpdateQty = async (itemId, newQty) => {
+    const prevCart = cart;
+    if (setCart && cart?.items) {
+      const nextItems = cart.items.map((it) =>
+        it.item_id === itemId
+          ? { ...it, quantity: newQty, line_total: (parseFloat(it.unit_price) || 0) * newQty }
+          : it
+      );
+      setCart(recomputeCart(nextItems));
+    }
     try {
       const res = await api.put(`/api/ecp/cart/items/${itemId}`, { quantity: newQty });
-      if (res.data.success) {
-        onRefreshCart();
+      if (res.data.success && res.data.data && setCart) {
+        setCart(res.data.data);
       }
     } catch (err) {
+      if (setCart) setCart(prevCart);
       message.error(err.response?.data?.message || 'فشل تحديث الكمية');
     }
   };
 
   const handleDeleteItem = async (itemId) => {
+    const prevCart = cart;
+    if (setCart && cart?.items) {
+      const nextItems = cart.items.filter((it) => it.item_id !== itemId);
+      setCart(recomputeCart(nextItems));
+    }
     try {
       const res = await api.delete(`/api/ecp/cart/items/${itemId}`);
       if (res.data.success) {
+        if (res.data.data && setCart) setCart(res.data.data);
         message.success('تم حذف الصنف من السلة');
-        onRefreshCart();
       }
     } catch (err) {
+      if (setCart) setCart(prevCart);
       message.error('فشل حذف الصنف');
     }
   };
 
   const handleClearCart = async () => {
+    const prevCart = cart;
+    if (setCart) {
+      setCart({ items: [], items_count: 0, subtotal: 0 });
+    }
     try {
       await api.delete('/api/ecp/cart');
       message.success('تم إفراغ السلة');
-      onRefreshCart();
     } catch (err) {
+      if (setCart) setCart(prevCart);
       message.error('فشل إفراغ السلة');
     }
   };

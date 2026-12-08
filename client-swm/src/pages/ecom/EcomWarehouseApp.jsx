@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Layout, Menu, Button, Space, Typography, Tag, Avatar, Card, Badge, Tooltip, Row, Col, Drawer } from 'antd';
+import { Layout, Menu, Button, Space, Typography, Tag, Avatar, Card, Badge, Tooltip, Row, Col, Drawer, Spin, Grid } from 'antd';
 import {
   PackageCheck,
   LogOut,
@@ -19,9 +19,15 @@ import {
 } from 'lucide-react';
 import api from '../../api';
 import yokaLogo from '../../assets/yokaStoreTransparent.png';
-import Orders from '../Orders';
-import EcomInventory from '../EcomInventory';
+const Orders = lazy(() => import('../Orders'));
+const EcomInventory = lazy(() => import('../EcomInventory'));
 import SupervisorUnlockModal from '../../components/SupervisorUnlockModal';
+
+const TabLoader = (
+  <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 320 }}>
+    <Spin size="large" />
+  </div>
+);
 
 const { Header, Content } = Layout;
 const { Text, Title } = Typography;
@@ -46,16 +52,9 @@ export default function EcomWarehouseApp({ currentUser, onLogout, onSupervisorUn
   };
 
   const [pendingOrdersCount, setPendingOrdersCount] = useState(0);
-  const [windowWidth, setWindowWidth] = useState(typeof window !== 'undefined' ? window.innerWidth : 1200);
-
-  useEffect(() => {
-    const handleResize = () => setWindowWidth(window.innerWidth);
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  const isMobile = windowWidth < 768;
-  const isTablet = windowWidth >= 768 && windowWidth < 1024;
+  const screens = Grid.useBreakpoint();
+  const isMobile = screens.md === false;
+  const isTablet = Boolean(screens.md && !screens.lg);
 
   const fetchPendingOrdersCount = async () => {
     try {
@@ -665,6 +664,7 @@ export default function EcomWarehouseApp({ currentUser, onLogout, onSupervisorUn
             </div>
 
             {/* Page Section Content */}
+            <Suspense fallback={TabLoader}>
             {['orders', 'rates', 'carriers', 'payments', 'store_settings', 'visitor_analytics'].includes(activeTab) && (
               <Orders
                 currentUser={currentUser}
@@ -683,6 +683,7 @@ export default function EcomWarehouseApp({ currentUser, onLogout, onSupervisorUn
                 }}
               />
             )}
+            </Suspense>
           </div>
         )}
       </Content>

@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const { query } = require('../../shared/db');
 const { requireAuth, requireBranchScope, requireRole } = require('../../shared/authMiddleware');
+const redis = require('../../shared/redis');
 
 // ─────────────────────────────────────────────────────────────
 // RBAC: Managerial analytics are restricted to Supervisor and Admin,
@@ -22,6 +23,11 @@ const handleSalesDashboard = async (req, res) => {
     const { branch_id, period = 'month', startDate, endDate } = req.query;
     const scopedBranch = req.scopedBranchId;
     const branchFilter = req.isCrossBranchAdmin ? (branch_id || 'all') : String(scopedBranch);
+    const cacheKey = `swm:cache:analytics:sales:${branchFilter}:${period}:${startDate || ''}:${endDate || ''}`;
+    const cached = await redis.get(cacheKey);
+    if (cached) {
+      return res.json(JSON.parse(cached));
+    }
 
     // Date range calculation
     let startD, endD;
@@ -94,269 +100,240 @@ const handleSalesDashboard = async (req, res) => {
       expenseBranchCondition = `AND e.branch_id = ${bId}`;
     }
 
-    // 1. Fetch POS Sales Invoices (Completed) - Skip if pure ecom branch
-    let salesInvoices = [];
-    if (!isEcomBranch) {
-      salesInvoices = await query(
-        `SELECT si.id, si.invoice_number, si.branch_id, b.branch_name, si.salesperson_id,
-                u.full_name AS salesperson_name, si.customer_name, si.customer_phone,
-                si.final_amount, si.discount_amount, si.payment_breakdown, si.invoice_date
-         FROM swm_sales_invoices si
-         LEFT JOIN branches b ON b.id = si.branch_id
-         LEFT JOIN users u ON u.id = si.salesperson_id
-         WHERE si.status = 'completed'
-           AND si.invoice_date >= $1 AND si.invoice_date <= $2
-           ${branchCondition}
-         ORDER BY si.invoice_date DESC`,
-        [startD, endD]
-      );
-    }
+    // Run all independent dashboard queries in parallel
+    const [
+      salesInvoices,
+      ecpOrders,
+      returnInvoices,
+      expensesList,
+      cogsRow,
+      ecpCogsRow,
+      returnItems,
+      topProducts,
+      topCategories
+    ] = await Promise.all([
+      !isEcomBranch
+        ? query(
+            `SELECT si.id, si.invoice_number, si.branch_id, b.branch_name, si.salesperson_id,
+                    u.full_name AS salesperson_name, si.customer_name, si.customer_phone,
+                    si.final_amount, si.discount_amount, si.payment_breakdown, si.invoice_date
+             FROM swm_sales_invoices si
+             LEFT JOIN branches b ON b.id = si.branch_id
+             LEFT JOIN users u ON u.id = si.salesperson_id
+             WHERE si.status = 'completed'
+               AND si.invoice_date >= $1 AND si.invoice_date <= $2
+               ${branchCondition}
+             ORDER BY si.invoice_date DESC`,
+            [startD, endD]
+          )
+        : Promise.resolve([]),
+      (isAllBranches || isEcomBranch)
+        ? query(
+            `SELECT o.id, o.order_number, o.total_amount, o.subtotal, o.shipping_cost,
+                    o.discount_amount, o.order_status, o.payment_status, o.payment_method,
+                    o.shipping_address, o.created_at, o.delivered_at, o.fulfilling_branch_id,
+                    o.guest_email, o.customer_id
+             FROM ecp_orders o
+             WHERE o.order_status NOT IN ('cancelled')
+               AND o.created_at >= $1 AND o.created_at <= $2
+             ORDER BY o.created_at DESC`,
+            [startD, endD]
+          )
+        : Promise.resolve([]),
+      !isEcomBranch
+        ? query(
+            `SELECT si.id, si.invoice_number, si.branch_id, b.branch_name, si.salesperson_id,
+                    u.full_name AS salesperson_name, si.customer_name, si.customer_phone,
+                    si.final_amount, si.payment_breakdown, si.invoice_date
+             FROM swm_sales_invoices si
+             LEFT JOIN branches b ON b.id = si.branch_id
+             LEFT JOIN users u ON u.id = si.salesperson_id
+             WHERE si.status = 'returned'
+               AND si.invoice_date >= $1 AND si.invoice_date <= $2
+               ${branchCondition}
+             ORDER BY si.invoice_date DESC`,
+            [startD, endD]
+          )
+        : Promise.resolve([]),
+      query(
+        `SELECT e.id, e.branch_id, e.category, e.subcategory, e.amount, e.expense_date,
+                e.expense_ref, e.description, e.created_at,
+                u.full_name AS recorded_by_name
+         FROM expenses e
+         LEFT JOIN users u ON u.id = e.recorded_by
+         WHERE e.status = 'approved'
+           AND e.expense_date >= $1::date AND e.expense_date <= $2::date
+           ${expenseBranchCondition}
+         ORDER BY e.expense_date DESC, e.id DESC`,
+        [startD.slice(0, 10), endD.slice(0, 10)]
+      ),
+      !isEcomBranch
+        ? query(
+            `SELECT COALESCE(SUM(sii.quantity * COALESCE(sii.cost_at_sale, p.cost_price, 0)), 0) AS total_cogs
+             FROM swm_sales_invoice_items sii
+             JOIN swm_sales_invoices si ON si.id = sii.invoice_id
+             LEFT JOIN products p ON p.id = sii.product_id
+             WHERE si.status = 'completed'
+               AND si.invoice_date >= $1 AND si.invoice_date <= $2
+               ${branchCondition}`,
+            [startD, endD]
+          )
+        : Promise.resolve([]),
+      (isAllBranches || isEcomBranch)
+        ? query(
+            `SELECT COALESCE(SUM(oi.quantity * COALESCE(oi.unit_cost, p.cost_price, 0)), 0) AS total_cogs
+             FROM ecp_order_items oi
+             JOIN ecp_orders o ON o.id = oi.order_id
+             LEFT JOIN products p ON p.id = oi.product_id
+             WHERE o.order_status NOT IN ('cancelled')
+               AND o.created_at >= $1 AND o.created_at <= $2`,
+            [startD, endD]
+          )
+        : Promise.resolve([]),
+      !isEcomBranch
+        ? query(
+            `SELECT sii.id, sii.invoice_id, si.invoice_number, si.invoice_date,
+                    sii.product_id, sii.product_name, sii.product_code,
+                    sii.quantity, sii.unit_price, sii.line_total,
+                    u.full_name AS salesperson_name,
+                    si.customer_name, si.customer_phone
+             FROM swm_sales_invoice_items sii
+             JOIN swm_sales_invoices si ON si.id = sii.invoice_id
+             LEFT JOIN users u ON u.id = si.salesperson_id
+             WHERE si.status = 'returned'
+               AND si.invoice_date >= $1 AND si.invoice_date <= $2
+               ${branchCondition}
+             ORDER BY si.invoice_date DESC, sii.id DESC`,
+            [startD, endD]
+          )
+        : Promise.resolve([]),
+      isEcomBranch
+        ? query(
+            `SELECT oi.product_name,
+                    MAX(COALESCE(oi.product_sku, p.product_code, '')) AS product_code,
+                    COALESCE(c.category_name, 'عام') AS category_name,
+                    SUM(oi.quantity)::int AS units_sold,
+                    SUM(oi.line_total)::numeric(12,2) AS total_revenue
+             FROM ecp_order_items oi
+             JOIN ecp_orders o ON o.id = oi.order_id
+             LEFT JOIN products p ON p.id = oi.product_id
+             LEFT JOIN product_categories c ON c.id = p.category_id
+             WHERE o.order_status NOT IN ('cancelled')
+               AND o.created_at >= $1 AND o.created_at <= $2
+             GROUP BY oi.product_name, c.category_name
+             ORDER BY total_revenue DESC, units_sold DESC
+             LIMIT 10`,
+            [startD, endD]
+          )
+        : isAllBranches
+        ? query(
+            `WITH combined_items AS (
+               SELECT sii.product_name, sii.product_code, sii.product_id, sii.quantity, sii.line_total
+               FROM swm_sales_invoice_items sii
+               JOIN swm_sales_invoices si ON si.id = sii.invoice_id
+               WHERE si.status = 'completed'
+                 AND si.invoice_date >= $1 AND si.invoice_date <= $2
+               UNION ALL
+               SELECT oi.product_name, COALESCE(oi.product_sku, p.product_code, '') AS product_code, oi.product_id, oi.quantity, oi.line_total
+               FROM ecp_order_items oi
+               JOIN ecp_orders o ON o.id = oi.order_id
+               LEFT JOIN products p ON p.id = oi.product_id
+               WHERE o.order_status NOT IN ('cancelled')
+                 AND o.created_at >= $1 AND o.created_at <= $2
+             )
+             SELECT ci.product_name,
+                    MAX(ci.product_code) AS product_code,
+                    COALESCE(c.category_name, 'عام') AS category_name,
+                    SUM(ci.quantity)::int AS units_sold,
+                    SUM(ci.line_total)::numeric(12,2) AS total_revenue
+             FROM combined_items ci
+             LEFT JOIN products p ON p.id = ci.product_id
+             LEFT JOIN product_categories c ON c.id = p.category_id
+             GROUP BY ci.product_name, c.category_name
+             ORDER BY total_revenue DESC, units_sold DESC
+             LIMIT 10`,
+            [startD, endD]
+          )
+        : query(
+            `SELECT sii.product_name,
+                    MAX(sii.product_code) AS product_code,
+                    COALESCE(c.category_name, 'عام') AS category_name,
+                    SUM(sii.quantity)::int AS units_sold,
+                    SUM(sii.line_total)::numeric(12,2) AS total_revenue
+             FROM swm_sales_invoice_items sii
+             JOIN swm_sales_invoices si ON si.id = sii.invoice_id
+             LEFT JOIN products p ON p.id = sii.product_id
+             LEFT JOIN product_categories c ON c.id = p.category_id
+             WHERE si.status = 'completed'
+               AND si.invoice_date >= $1 AND si.invoice_date <= $2
+               ${branchCondition}
+             GROUP BY sii.product_name, c.category_name
+             ORDER BY total_revenue DESC, units_sold DESC
+             LIMIT 10`,
+            [startD, endD]
+          ),
+      isEcomBranch
+        ? query(
+            `SELECT COALESCE(c.category_name, 'عام') AS category_name,
+                    SUM(oi.quantity)::int AS units_sold,
+                    SUM(oi.line_total)::numeric(12,2) AS total_revenue
+             FROM ecp_order_items oi
+             JOIN ecp_orders o ON o.id = oi.order_id
+             LEFT JOIN products p ON p.id = oi.product_id
+             LEFT JOIN product_categories c ON c.id = p.category_id
+             WHERE o.order_status NOT IN ('cancelled')
+               AND o.created_at >= $1 AND o.created_at <= $2
+             GROUP BY c.category_name
+             ORDER BY total_revenue DESC
+             LIMIT 8`,
+            [startD, endD]
+          )
+        : isAllBranches
+        ? query(
+            `WITH combined_items AS (
+               SELECT sii.product_id, sii.quantity, sii.line_total
+               FROM swm_sales_invoice_items sii
+               JOIN swm_sales_invoices si ON si.id = sii.invoice_id
+               WHERE si.status = 'completed'
+                 AND si.invoice_date >= $1 AND si.invoice_date <= $2
+               UNION ALL
+               SELECT oi.product_id, oi.quantity, oi.line_total
+               FROM ecp_order_items oi
+               JOIN ecp_orders o ON o.id = oi.order_id
+               LEFT JOIN products p ON p.id = oi.product_id
+               WHERE o.order_status NOT IN ('cancelled')
+                 AND o.created_at >= $1 AND o.created_at <= $2
+             )
+             SELECT COALESCE(c.category_name, 'عام') AS category_name,
+                    SUM(ci.quantity)::int AS units_sold,
+                    SUM(ci.line_total)::numeric(12,2) AS total_revenue
+             FROM combined_items ci
+             LEFT JOIN products p ON p.id = ci.product_id
+             LEFT JOIN product_categories c ON c.id = p.category_id
+             GROUP BY c.category_name
+             ORDER BY total_revenue DESC
+             LIMIT 8`,
+            [startD, endD]
+          )
+        : query(
+            `SELECT COALESCE(c.category_name, 'عام') AS category_name,
+                    SUM(sii.quantity)::int AS units_sold,
+                    SUM(sii.line_total)::numeric(12,2) AS total_revenue
+             FROM swm_sales_invoice_items sii
+             JOIN swm_sales_invoices si ON si.id = sii.invoice_id
+             LEFT JOIN products p ON p.id = sii.product_id
+             LEFT JOIN product_categories c ON c.id = p.category_id
+             WHERE si.status = 'completed'
+               AND si.invoice_date >= $1 AND si.invoice_date <= $2
+               ${branchCondition}
+             GROUP BY c.category_name
+             ORDER BY total_revenue DESC
+             LIMIT 8`,
+            [startD, endD]
+          )
+    ]);
 
-    // 1b. Fetch ECP Online Store Orders (Completed/Active) for ecom warehouse or all branches
-    let ecpOrders = [];
-    if (isAllBranches || isEcomBranch) {
-      ecpOrders = await query(
-        `SELECT o.id, o.order_number, o.total_amount, o.subtotal, o.shipping_cost,
-                o.discount_amount, o.order_status, o.payment_status, o.payment_method,
-                o.shipping_address, o.created_at, o.delivered_at, o.fulfilling_branch_id,
-                o.guest_email, o.customer_id
-         FROM ecp_orders o
-         WHERE o.order_status NOT IN ('cancelled')
-           AND o.created_at >= $1 AND o.created_at <= $2
-         ORDER BY o.created_at DESC`,
-        [startD, endD]
-      );
-    }
-
-    // 2. Fetch Sales Returns (Returned) - POS
-    let returnInvoices = [];
-    if (!isEcomBranch) {
-      returnInvoices = await query(
-        `SELECT si.id, si.invoice_number, si.branch_id, b.branch_name, si.salesperson_id,
-                u.full_name AS salesperson_name, si.customer_name, si.customer_phone,
-                si.final_amount, si.payment_breakdown, si.invoice_date
-         FROM swm_sales_invoices si
-         LEFT JOIN branches b ON b.id = si.branch_id
-         LEFT JOIN users u ON u.id = si.salesperson_id
-         WHERE si.status = 'returned'
-           AND si.invoice_date >= $1 AND si.invoice_date <= $2
-           ${branchCondition}
-         ORDER BY si.invoice_date DESC`,
-        [startD, endD]
-      );
-    }
-
-    // 3. Fetch Operational Expenses for Period
-    const expensesList = await query(
-      `SELECT e.id, e.branch_id, e.category, e.subcategory, e.amount, e.expense_date,
-              e.expense_ref, e.description, e.created_at,
-              u.full_name AS recorded_by_name
-       FROM expenses e
-       LEFT JOIN users u ON u.id = e.recorded_by
-       WHERE e.status = 'approved'
-         AND e.expense_date >= $1::date AND e.expense_date <= $2::date
-         ${expenseBranchCondition}
-       ORDER BY e.expense_date DESC, e.id DESC`,
-      [startD.slice(0, 10), endD.slice(0, 10)]
-    );
-
-    // 4. Fetch Cost of Goods Sold (COGS)
-    let totalCogs = 0;
-    if (!isEcomBranch) {
-      const cogsRow = await query(
-        `SELECT COALESCE(SUM(sii.quantity * COALESCE(sii.cost_at_sale, p.cost_price, 0)), 0) AS total_cogs
-         FROM swm_sales_invoice_items sii
-         JOIN swm_sales_invoices si ON si.id = sii.invoice_id
-         LEFT JOIN products p ON p.id = sii.product_id
-         WHERE si.status = 'completed'
-           AND si.invoice_date >= $1 AND si.invoice_date <= $2
-           ${branchCondition}`,
-        [startD, endD]
-      );
-      totalCogs += parseFloat(cogsRow[0]?.total_cogs || 0);
-    }
-
-    if (isAllBranches || isEcomBranch) {
-      const ecpCogsRow = await query(
-        `SELECT COALESCE(SUM(oi.quantity * COALESCE(oi.unit_cost, p.cost_price, 0)), 0) AS total_cogs
-         FROM ecp_order_items oi
-         JOIN ecp_orders o ON o.id = oi.order_id
-         LEFT JOIN products p ON p.id = oi.product_id
-         WHERE o.order_status NOT IN ('cancelled')
-           AND o.created_at >= $1 AND o.created_at <= $2`,
-        [startD, endD]
-      );
-      totalCogs += parseFloat(ecpCogsRow[0]?.total_cogs || 0);
-    }
-
-    // 5. Fetch Detailed Returned Items Breakdown
-    let returnItems = [];
-    if (!isEcomBranch) {
-      returnItems = await query(
-        `SELECT sii.id, sii.invoice_id, si.invoice_number, si.invoice_date,
-                sii.product_id, sii.product_name, sii.product_code,
-                sii.quantity, sii.unit_price, sii.line_total,
-                u.full_name AS salesperson_name,
-                si.customer_name, si.customer_phone
-         FROM swm_sales_invoice_items sii
-         JOIN swm_sales_invoices si ON si.id = sii.invoice_id
-         LEFT JOIN users u ON u.id = si.salesperson_id
-         WHERE si.status = 'returned'
-           AND si.invoice_date >= $1 AND si.invoice_date <= $2
-           ${branchCondition}
-         ORDER BY si.invoice_date DESC, sii.id DESC`,
-        [startD, endD]
-      );
-    }
-
-    // 6. Fetch Top Products & Top Categories for Period
-    let topProducts = [];
-    if (isEcomBranch) {
-      topProducts = await query(
-        `SELECT oi.product_name,
-                MAX(COALESCE(oi.product_sku, p.product_code, '')) AS product_code,
-                COALESCE(c.category_name, 'عام') AS category_name,
-                SUM(oi.quantity)::int AS units_sold,
-                SUM(oi.line_total)::numeric(12,2) AS total_revenue
-         FROM ecp_order_items oi
-         JOIN ecp_orders o ON o.id = oi.order_id
-         LEFT JOIN products p ON p.id = oi.product_id
-         LEFT JOIN product_categories c ON c.id = p.category_id
-         WHERE o.order_status NOT IN ('cancelled')
-           AND o.created_at >= $1 AND o.created_at <= $2
-         GROUP BY oi.product_name, c.category_name
-         ORDER BY total_revenue DESC, units_sold DESC
-         LIMIT 10`,
-        [startD, endD]
-      );
-    } else if (isAllBranches) {
-      topProducts = await query(
-        `WITH combined_items AS (
-           SELECT sii.product_name,
-                  sii.product_code,
-                  sii.product_id,
-                  sii.quantity,
-                  sii.line_total
-           FROM swm_sales_invoice_items sii
-           JOIN swm_sales_invoices si ON si.id = sii.invoice_id
-           WHERE si.status = 'completed'
-             AND si.invoice_date >= $1 AND si.invoice_date <= $2
-
-           UNION ALL
-
-           SELECT oi.product_name,
-                  COALESCE(oi.product_sku, p.product_code, '') AS product_code,
-                  oi.product_id,
-                  oi.quantity,
-                  oi.line_total
-           FROM ecp_order_items oi
-           JOIN ecp_orders o ON o.id = oi.order_id
-           LEFT JOIN products p ON p.id = oi.product_id
-           WHERE o.order_status NOT IN ('cancelled')
-             AND o.created_at >= $1 AND o.created_at <= $2
-         )
-         SELECT ci.product_name,
-                MAX(ci.product_code) AS product_code,
-                COALESCE(c.category_name, 'عام') AS category_name,
-                SUM(ci.quantity)::int AS units_sold,
-                SUM(ci.line_total)::numeric(12,2) AS total_revenue
-         FROM combined_items ci
-         LEFT JOIN products p ON p.id = ci.product_id
-         LEFT JOIN product_categories c ON c.id = p.category_id
-         GROUP BY ci.product_name, c.category_name
-         ORDER BY total_revenue DESC, units_sold DESC
-         LIMIT 10`,
-        [startD, endD]
-      );
-    } else {
-      topProducts = await query(
-        `SELECT sii.product_name,
-                MAX(sii.product_code) AS product_code,
-                COALESCE(c.category_name, 'عام') AS category_name,
-                SUM(sii.quantity)::int AS units_sold,
-                SUM(sii.line_total)::numeric(12,2) AS total_revenue
-         FROM swm_sales_invoice_items sii
-         JOIN swm_sales_invoices si ON si.id = sii.invoice_id
-         LEFT JOIN products p ON p.id = sii.product_id
-         LEFT JOIN product_categories c ON c.id = p.category_id
-         WHERE si.status = 'completed'
-           AND si.invoice_date >= $1 AND si.invoice_date <= $2
-           ${branchCondition}
-         GROUP BY sii.product_name, c.category_name
-         ORDER BY total_revenue DESC, units_sold DESC
-         LIMIT 10`,
-        [startD, endD]
-      );
-    }
-
-    let topCategories = [];
-    if (isEcomBranch) {
-      topCategories = await query(
-        `SELECT COALESCE(c.category_name, 'عام') AS category_name,
-                SUM(oi.quantity)::int AS units_sold,
-                SUM(oi.line_total)::numeric(12,2) AS total_revenue
-         FROM ecp_order_items oi
-         JOIN ecp_orders o ON o.id = oi.order_id
-         LEFT JOIN products p ON p.id = oi.product_id
-         LEFT JOIN product_categories c ON c.id = p.category_id
-         WHERE o.order_status NOT IN ('cancelled')
-           AND o.created_at >= $1 AND o.created_at <= $2
-         GROUP BY c.category_name
-         ORDER BY total_revenue DESC
-         LIMIT 8`,
-        [startD, endD]
-      );
-    } else if (isAllBranches) {
-      topCategories = await query(
-        `WITH combined_items AS (
-           SELECT sii.product_id,
-                  sii.quantity,
-                  sii.line_total
-           FROM swm_sales_invoice_items sii
-           JOIN swm_sales_invoices si ON si.id = sii.invoice_id
-           WHERE si.status = 'completed'
-             AND si.invoice_date >= $1 AND si.invoice_date <= $2
-
-           UNION ALL
-
-           SELECT oi.product_id,
-                  oi.quantity,
-                  oi.line_total
-           FROM ecp_order_items oi
-           JOIN ecp_orders o ON o.id = oi.order_id
-           LEFT JOIN products p ON p.id = oi.product_id
-           WHERE o.order_status NOT IN ('cancelled')
-             AND o.created_at >= $1 AND o.created_at <= $2
-         )
-         SELECT COALESCE(c.category_name, 'عام') AS category_name,
-                SUM(ci.quantity)::int AS units_sold,
-                SUM(ci.line_total)::numeric(12,2) AS total_revenue
-         FROM combined_items ci
-         LEFT JOIN products p ON p.id = ci.product_id
-         LEFT JOIN product_categories c ON c.id = p.category_id
-         GROUP BY c.category_name
-         ORDER BY total_revenue DESC
-         LIMIT 8`,
-        [startD, endD]
-      );
-    } else {
-      topCategories = await query(
-        `SELECT COALESCE(c.category_name, 'عام') AS category_name,
-                SUM(sii.quantity)::int AS units_sold,
-                SUM(sii.line_total)::numeric(12,2) AS total_revenue
-         FROM swm_sales_invoice_items sii
-         JOIN swm_sales_invoices si ON si.id = sii.invoice_id
-         LEFT JOIN products p ON p.id = sii.product_id
-         LEFT JOIN product_categories c ON c.id = p.category_id
-         WHERE si.status = 'completed'
-           AND si.invoice_date >= $1 AND si.invoice_date <= $2
-           ${branchCondition}
-         GROUP BY c.category_name
-         ORDER BY total_revenue DESC
-         LIMIT 8`,
-        [startD, endD]
-      );
-    }
+    const totalCogs = parseFloat(cogsRow[0]?.total_cogs || 0) + parseFloat(ecpCogsRow[0]?.total_cogs || 0);
 
     // Helper to parse payment breakdown
     const parseBreakdown = (breakdownRaw, finalAmt) => {
@@ -624,7 +601,7 @@ const handleSalesDashboard = async (req, res) => {
       total_revenue: parseFloat(c.total_revenue || 0)
     }));
 
-    return res.json({
+    const responsePayload = {
       success: true,
       data: {
         filter: {
@@ -687,7 +664,9 @@ const handleSalesDashboard = async (req, res) => {
           }
         }
       }
-    });
+    };
+    await redis.setex(cacheKey, 60, JSON.stringify(responsePayload));
+    return res.json(responsePayload);
   } catch (err) {
     console.error('Admin sales dashboard error:', err);
     return res.status(500).json({ success: false, message: err.message });

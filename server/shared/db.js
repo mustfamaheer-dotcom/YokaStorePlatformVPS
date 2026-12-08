@@ -10,16 +10,12 @@ let pool;
  */
 function normalizeSql(sql, targetDialect) {
   if (targetDialect === 'pg') {
-    // If query uses MySQL '?' placeholders, convert to PostgreSQL '$1', '$2', ...
-    if (sql.includes('?') && !/\$\d+/.test(sql)) {
-      let idx = 1;
-      return sql.replace(/\?/g, () => `$${idx++}`);
-    }
-    return sql;
-  } else {
-    // If query uses PostgreSQL '$1', convert to MySQL '?'
-    return sql.replace(/\$\d+/g, '?');
+    if (!sql.includes('?') || /\$\d+/.test(sql)) return sql;
+    let idx = 1;
+    return sql.replace(/\?/g, () => `$${idx++}`);
   }
+  if (!sql.includes('$')) return sql;
+  return sql.replace(/\$\d+/g, '?');
 }
 
 if (dbClient === 'pg') {
@@ -32,8 +28,10 @@ if (dbClient === 'pg') {
     password: process.env.DB_PASS || '5Tq#_o3L9Zx!',
     ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
     max: 30,
-    idleTimeoutMillis: 30000,
+    idleTimeoutMillis: 120000,
     connectionTimeoutMillis: 30000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10000,
   });
 
   pool.on('error', (err) => {
@@ -44,24 +42,17 @@ if (dbClient === 'pg') {
    * Execute query on PostgreSQL with automatic retry on dead idle connections
    */
   async function query(sql, params = []) {
-    let client = null;
+    const normalized = normalizeSql(sql, 'pg');
     let attempts = 0;
     while (attempts < 2) {
       attempts++;
       try {
-        client = await pool.connect();
-        const normalized = normalizeSql(sql, 'pg');
-        const result = await client.query(normalized, params);
-        client.release();
+        const result = await pool.query(normalized, params);
         return result.rows;
       } catch (err) {
-        if (client) {
-          try { client.release(err); } catch (_) {}
-          client = null;
-        }
-        const isConnError = err.code === 'ECONNRESET' || 
-          err.code === '57P01' || 
-          err.message?.includes('ECONNRESET') || 
+        const isConnError = err.code === 'ECONNRESET' ||
+          err.code === '57P01' ||
+          err.message?.includes('ECONNRESET') ||
           err.message?.includes('Connection terminated');
 
         if (attempts < 2 && isConnError) {
@@ -110,6 +101,8 @@ if (dbClient === 'pg') {
     waitForConnections: true,
     connectionLimit: 50,
     queueLimit: 0,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10000,
   });
 
   async function query(sql, params = []) {

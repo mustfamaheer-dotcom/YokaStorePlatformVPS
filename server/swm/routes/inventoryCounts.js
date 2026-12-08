@@ -240,10 +240,7 @@ router.post('/submit', requireAuth, requireRole(['super_admin', 'admin', 'invent
     try {
       const redis = require('../../shared/redis');
       if (redis) {
-        const keys = await redis.keys('ecp:cache:*');
-        if (keys && keys.length > 0) {
-          await redis.del(...keys);
-        }
+        await redis.delByPrefix('ecp:cache:');
       }
     } catch (e) {
       // Redis is optional

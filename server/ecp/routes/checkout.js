@@ -2,6 +2,7 @@ const router = require('express').Router();
 const { query, transaction } = require('../../shared/db');
 const { logActivity } = require('../../shared/activityLogger');
 const { reserveCartStock, releaseCartReservation } = require('../../shared/inventoryReservation');
+const redis = require('../../shared/redis');
 
 const ONLINE_BRANCH_ID = parseInt(process.env.ONLINE_BRANCH_ID || '1', 10);
 
@@ -40,6 +41,13 @@ const EGYPT_GOVERNORATES = [
  */
 router.get('/shipping-rates', async (req, res) => {
   try {
+    const cacheKey = 'ecp:cache:shipping-rates';
+    const cached = await redis.get(cacheKey);
+    if (cached) {
+      res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+      return res.json(JSON.parse(cached));
+    }
+
     const dbRates = await query(`
       SELECT city_code AS code, city_name AS name_ar, city_name AS name_en, shipping_fee, estimated_days
       FROM ecp_shipping_rates
@@ -55,11 +63,14 @@ router.get('/shipping-rates', async (req, res) => {
       estimated_days: r.estimated_days
     })) : EGYPT_GOVERNORATES;
 
-    return res.json({
+    const payload = {
       success: true,
       data: rates,
       free_shipping_threshold: 1500
-    });
+    };
+    await redis.setex(cacheKey, 600, JSON.stringify(payload));
+    res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    return res.json(payload);
   } catch (err) {
     return res.json({
       success: true,
@@ -75,6 +86,13 @@ router.get('/shipping-rates', async (req, res) => {
  */
 router.get('/payment-methods', async (req, res) => {
   try {
+    const cacheKey = 'ecp:cache:payment-methods';
+    const cached = await redis.get(cacheKey);
+    if (cached) {
+      res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+      return res.json({ success: true, data: JSON.parse(cached) });
+    }
+
     const methods = await query(`
       SELECT id, method_key, name_ar, name_en, provider,
              account_number, account_name, instructions, requires_receipt, display_order
@@ -82,6 +100,8 @@ router.get('/payment-methods', async (req, res) => {
       WHERE is_active = true
       ORDER BY display_order ASC, id ASC
     `);
+    await redis.setex(cacheKey, 600, JSON.stringify(methods));
+    res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     return res.json({ success: true, data: methods });
   } catch (err) {
     console.error('ECP fetch payment methods error:', err);

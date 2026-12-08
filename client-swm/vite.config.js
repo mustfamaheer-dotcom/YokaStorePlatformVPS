@@ -26,6 +26,8 @@ export default defineConfig(({ command, mode }) => ({
         manualChunks: {
           vendor: ['react', 'react-dom', 'react-router-dom'],
           antd: ['antd', '@ant-design/icons'],
+          charts: ['recharts'],
+          icons: ['lucide-react'],
           utils: ['axios', 'zustand']
         }
       }

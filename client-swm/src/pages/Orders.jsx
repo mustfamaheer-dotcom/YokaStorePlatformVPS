@@ -139,11 +139,14 @@ export default function Orders({
   const [previewReceiptTitle, setPreviewReceiptTitle] = useState('');
 
   useEffect(() => {
-    fetchOrders();
     fetchShippingRates();
     fetchShippingCarriers();
     fetchPaymentMethods();
     fetchStaffPreparers();
+  }, []);
+
+  useEffect(() => {
+    fetchOrders();
   }, [statusFilter]);
 
   // Fetch staff preparers directory

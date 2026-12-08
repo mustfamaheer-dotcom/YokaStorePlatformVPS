@@ -3,6 +3,9 @@ const bcrypt = require('bcryptjs');
 const { query } = require('../../shared/db');
 const { requireAuth, requireRole, requireWarehousePermission } = require('../../shared/authMiddleware');
 const { logActivity } = require('../../shared/activityLogger');
+const redis = require('../../shared/redis');
+
+const BRANCHES_CACHE_KEY = 'swm:cache:branches';
 
 router.use(requireWarehousePermission('branches'));
 
@@ -12,6 +15,10 @@ router.use(requireWarehousePermission('branches'));
  */
 router.get('/', requireAuth, async (req, res) => {
   try {
+    const cached = await redis.get(BRANCHES_CACHE_KEY);
+    if (cached) {
+      return res.json({ success: true, data: JSON.parse(cached) });
+    }
     const branches = await query(
       `SELECT b.id, b.branch_code, b.branch_name, b.branch_type,
               b.login_username, b.login_password_plain,
@@ -25,6 +32,7 @@ router.get('/', requireAuth, async (req, res) => {
        GROUP BY b.id, u.full_name
        ORDER BY b.display_order ASC, b.id ASC`
     );
+    await redis.setex(BRANCHES_CACHE_KEY, 300, JSON.stringify(branches));
     return res.json({ success: true, data: branches });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -222,6 +230,7 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin']), async (req,
       notes: `Branch ${branch_name} (${effectiveBranchType}) created with login username: ${branchUserClean || 'None'}`
     });
 
+    await redis.del(BRANCHES_CACHE_KEY);
     return res.status(201).json({ success: true, data: newBranch, message: 'تم إنشاء الفرع وبيانات تسجيل الدخول بنجاح' });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -327,6 +336,7 @@ router.put('/:id', requireAuth, requireRole(['super_admin', 'admin']), async (re
       notes: `Branch ${id} details and credentials updated`
     });
 
+    await redis.del(BRANCHES_CACHE_KEY);
     return res.json({ success: true, message: 'تم تحديث بيانات الفرع وبيانات تسجيل الدخول بنجاح' });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -345,6 +355,8 @@ router.patch('/:id/toggle-store', requireAuth, requireRole(['super_admin', 'admi
       `UPDATE branches SET show_in_store = $1, updated_at = NOW() WHERE id = $2`,
       [Boolean(show_in_store), id]
     );
+    await redis.del(BRANCHES_CACHE_KEY);
+    await redis.delByPrefix('ecp:cache:branches');
     return res.json({ success: true, message: 'تم تحديث حالة عرض الفرع في المتجر' });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });

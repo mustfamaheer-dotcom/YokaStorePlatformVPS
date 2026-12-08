@@ -2,6 +2,9 @@ const router = require('express').Router();
 const { query } = require('../../shared/db');
 const { requireAuth, requireRole } = require('../../shared/authMiddleware');
 const { logActivity } = require('../../shared/activityLogger');
+const redis = require('../../shared/redis');
+
+const SETTINGS_CACHE_KEY = 'swm:cache:store-settings';
 
 /**
  * GET /api/swm/store-settings
@@ -9,8 +12,14 @@ const { logActivity } = require('../../shared/activityLogger');
  */
 router.get('/', requireAuth, async (req, res) => {
   try {
+    const cached = await redis.get(SETTINGS_CACHE_KEY);
+    if (cached) {
+      return res.json({ success: true, data: JSON.parse(cached) });
+    }
     const result = await query('SELECT key, value, label, updated_at FROM store_settings ORDER BY key ASC');
-    return res.json({ success: true, data: result.rows || result });
+    const rows = result.rows || result;
+    await redis.setex(SETTINGS_CACHE_KEY, 600, JSON.stringify(rows));
+    return res.json({ success: true, data: rows });
   } catch (err) {
     console.error('Error fetching store settings:', err);
     return res.status(500).json({ success: false, message: 'فشل جلب إعدادات المتجر' });
@@ -131,6 +140,8 @@ router.put('/:key', requireAuth, requireRole(['super_admin', 'admin', 'superviso
       await logActivity(req.user?.id, 'UPDATE_STORE_SETTING', `تحديث الإعداد ${key} إلى: ${value}`);
     } catch (e) {}
 
+    await redis.del(SETTINGS_CACHE_KEY);
+    await redis.delByPrefix('ecp:cache:store-settings');
     return res.json({ success: true, message: 'تم تحديث الإعداد بنجاح' });
   } catch (err) {
     console.error('Error updating store setting:', err);
@@ -149,14 +160,20 @@ router.post('/bulk', requireAuth, requireRole(['super_admin', 'admin', 'supervis
       return res.status(400).json({ success: false, message: 'بيانات الإعدادات غير صالحة' });
     }
 
-    for (const [key, val] of Object.entries(settings)) {
+    const entries = Object.entries(settings);
+    if (entries.length > 0) {
+      const valuesClause = entries.map((_, idx) => `($${idx * 2 + 1}, $${idx * 2 + 2}, NOW())`).join(', ');
+      const params = entries.flatMap(([key, val]) => [key, String(val)]);
       await query(
         `INSERT INTO store_settings (key, value, updated_at)
-         VALUES ($1, $2, NOW())
+         VALUES ${valuesClause}
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-        [key, String(val)]
+        params
       );
     }
+
+    await redis.del(SETTINGS_CACHE_KEY);
+    await redis.delByPrefix('ecp:cache:store-settings');
 
     try {
       await logActivity(req.user?.id, 'UPDATE_STORE_SETTINGS_BULK', `تحديث مجموعة من إعدادات المتجر`);

@@ -302,10 +302,15 @@ export default function POS({ currentUser }) {
   };
 
   useEffect(() => {
-    fetchSession().then((session) => {
-      const bId = session?.register?.branch_id;
-      fetchBranchSellers(bId);
-    });
+    const knownBranchId = currentUser?.branch_id || currentUser?.branchId;
+    if (knownBranchId) {
+      fetchSession();
+      fetchBranchSellers(knownBranchId);
+    } else {
+      fetchSession().then((session) => {
+        fetchBranchSellers(session?.register?.branch_id);
+      });
+    }
     fetchCategories();
     fetchSupervisorSettings();
     fetchLoyaltySettings();
@@ -420,6 +425,13 @@ export default function POS({ currentUser }) {
     setTimeout(tryFocusBarcode, 30);
   };
 
+  const keyHandlersRef = useRef({});
+  keyHandlersRef.current = {
+    handleStep1AddEmptyRow,
+    handleStep2OpenSearchModal,
+    handleStep3CompleteSale
+  };
+
   // Strict Keyboard Workflow:
   // Step 1: F11 => Add / Focus empty row
   // Step 2: F1  => Open Product Search Modal
@@ -442,18 +454,18 @@ export default function POS({ currentUser }) {
 
       if (e.key === 'F11') {
         e.preventDefault();
-        handleStep1AddEmptyRow();
+        keyHandlersRef.current.handleStep1AddEmptyRow?.();
       } else if (e.key === 'F1') {
         e.preventDefault();
-        handleStep2OpenSearchModal();
+        keyHandlersRef.current.handleStep2OpenSearchModal?.();
       } else if (e.key === 'F4') {
         e.preventDefault();
-        handleStep3CompleteSale();
+        keyHandlersRef.current.handleStep3CompleteSale?.();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [searchModalVisible, cart, isSubmittingSale]);
+  }, [searchModalVisible]);
 
   // Step 1: Pressing F11 dynamically focuses or appends an empty row
   const handleStep1AddEmptyRow = () => {
@@ -1778,7 +1790,7 @@ export default function POS({ currentUser }) {
                 dataSource={modalProducts}
                 rowKey={(r) => `${r.product_id}-${r.variant_id || '0'}`}
                 loading={modalLoading}
-                pagination={false}
+                pagination={{ defaultPageSize: 25, showSizeChanger: false }}
                 size="middle"
                 onRow={(record) => ({
                   onClick: () => handleSelectProductFromModal(record),

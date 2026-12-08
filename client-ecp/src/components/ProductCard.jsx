@@ -29,7 +29,7 @@ const resolveColorHex = (name) => {
   return '#94A3B8';
 };
 
-export default function ProductCard({ product, onAddToCart }) {
+function ProductCard({ product, onAddToCart }) {
   const navigate = useNavigate();
   const { message } = App.useApp();
   const [isWishlisted, setIsWishlisted] = useState(false);
@@ -279,3 +279,5 @@ export default function ProductCard({ product, onAddToCart }) {
       </div>
   );
 }
+
+export default React.memo(ProductCard);

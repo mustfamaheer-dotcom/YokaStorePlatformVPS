@@ -277,16 +277,18 @@ export default function ProductDetail({ onAddToCart }) {
 
     const triggerPos = e?.clientX ? { x: e.clientX, y: e.clientY } : null;
 
-    for (const [vId, qty] of selectedEntries) {
-      await onAddToCart({
-        id: product.id,
-        product_id: product.id,
-        variant_id: parseInt(vId, 10),
-        product_name: product.product_name,
-        quantity: qty,
-        _triggerPos: triggerPos
-      });
-    }
+    await Promise.all(
+      selectedEntries.map(([vId, qty]) =>
+        onAddToCart({
+          id: product.id,
+          product_id: product.id,
+          variant_id: parseInt(vId, 10),
+          product_name: product.product_name,
+          quantity: qty,
+          _triggerPos: triggerPos
+        })
+      )
+    );
 
     const totalAdded = selectedEntries.reduce((sum, [_, q]) => sum + q, 0);
     message.success(`تمت إضافة ${totalAdded} قطعة بمقاسات مختلفة إلى السلة!`);

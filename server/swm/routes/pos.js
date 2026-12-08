@@ -3,6 +3,7 @@ const { query, transaction } = require('../../shared/db');
 const { requireAuth, requireBranchScope, requireRole, requireWarehousePermission } = require('../../shared/authMiddleware');
 const { logActivity } = require('../../shared/activityLogger');
 const { executeEodShiftClosure } = require('../services/shiftClosingService');
+const redis = require('../../shared/redis');
 
 const jwt = require('jsonwebtoken');
 const JWT_SECRET = process.env.JWT_SECRET || 'secret';
@@ -195,29 +196,31 @@ router.get('/session/current', requireAuth, requireBranchScope, async (req, res)
 router.get('/seller-dashboard', requireAuth, requireBranchScope, async (req, res) => {
   try {
     const branchId = await resolveBranchId(req);
-    const register = await getOrCreateBranchRegister(branchId);
-
-    // 1. Daily Sales Total
-    const [salesRow] = await query(
-      `SELECT COUNT(id) AS sales_count,
-              COALESCE(SUM(final_amount), 0) AS daily_sales_total
-       FROM swm_sales_invoices
-       WHERE branch_id = $1
-         AND DATE(invoice_date) = CURRENT_DATE
-         AND status = 'completed'`,
-      [branchId]
-    );
-
-    // 2. Total Daily Returns
-    const [returnsRow] = await query(
-      `SELECT COUNT(id) AS returns_count,
-              COALESCE(SUM(final_amount), 0) AS total_daily_returns
-       FROM swm_sales_invoices
-       WHERE branch_id = $1
-         AND DATE(invoice_date) = CURRENT_DATE
-         AND status = 'returned'`,
-      [branchId]
-    );
+    const [register, salesRows, returnsRows] = await Promise.all([
+      getOrCreateBranchRegister(branchId),
+      query(
+        `SELECT COUNT(id) AS sales_count,
+                COALESCE(SUM(final_amount), 0) AS daily_sales_total
+         FROM swm_sales_invoices
+         WHERE branch_id = $1
+           AND invoice_date >= CURRENT_DATE
+           AND invoice_date < CURRENT_DATE + INTERVAL '1 day'
+           AND status = 'completed'`,
+        [branchId]
+      ),
+      query(
+        `SELECT COUNT(id) AS returns_count,
+                COALESCE(SUM(final_amount), 0) AS total_daily_returns
+         FROM swm_sales_invoices
+         WHERE branch_id = $1
+           AND invoice_date >= CURRENT_DATE
+           AND invoice_date < CURRENT_DATE + INTERVAL '1 day'
+           AND status = 'returned'`,
+        [branchId]
+      )
+    ]);
+    const salesRow = salesRows[0];
+    const returnsRow = returnsRows[0];
 
     // 3. Cash Drawer Balance
     const cashDrawerBalance = parseFloat(register.current_balance || 0);
@@ -1591,6 +1594,12 @@ router.post('/return', requireAuth, requireBranchScope, async (req, res) => {
  */
 router.get('/settings', requireAuth, requireBranchScope, async (req, res) => {
   try {
+    const cacheKey = 'swm:cache:pos-settings';
+    const cached = await redis.get(cacheKey);
+    if (cached) {
+      return res.json({ success: true, data: JSON.parse(cached) });
+    }
+
     const rows = await query(
       `SELECT key, value FROM store_settings WHERE key LIKE 'pos_%'`
     );
@@ -1599,16 +1608,16 @@ router.get('/settings', requireAuth, requireBranchScope, async (req, res) => {
       settingsMap[r.key] = r.value;
     });
 
-    return res.json({
-      success: true,
-      data: {
-        require_customer_name: settingsMap['pos_require_customer_name'] === 'true',
-        require_customer_phone: settingsMap['pos_require_customer_phone'] === 'true',
-        allowed_expense_recipients: settingsMap['pos_allowed_expense_recipients']
-          ? JSON.parse(settingsMap['pos_allowed_expense_recipients'])
-          : ['بائعين الفرع', 'مصاريف إدارية وتشغيل', 'مرافق وفواتير', 'نثريات وضيافة', 'نظافة ومهمات', 'أخرى']
-      }
-    });
+    const data = {
+      require_customer_name: settingsMap['pos_require_customer_name'] === 'true',
+      require_customer_phone: settingsMap['pos_require_customer_phone'] === 'true',
+      allowed_expense_recipients: settingsMap['pos_allowed_expense_recipients']
+        ? JSON.parse(settingsMap['pos_allowed_expense_recipients'])
+        : ['بائعين الفرع', 'مصاريف إدارية وتشغيل', 'مرافق وفواتير', 'نثريات وضيافة', 'نظافة ومهمات', 'أخرى']
+    };
+    await redis.setex(cacheKey, 600, JSON.stringify(data));
+
+    return res.json({ success: true, data });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
@@ -1644,6 +1653,7 @@ router.put('/settings', requireAuth, requireRole(['super_admin', 'admin', 'super
       );
     }
 
+    await redis.del('swm:cache:pos-settings', 'swm:cache:pos-expense-cats');
     return res.json({ success: true, message: 'تم حفظ إعدادات الـ POS بنجاح' });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -1656,6 +1666,12 @@ router.put('/settings', requireAuth, requireRole(['super_admin', 'admin', 'super
  */
 router.get('/expense-categories', requireAuth, async (req, res) => {
   try {
+    const cacheKey = 'swm:cache:pos-expense-cats';
+    const cached = await redis.get(cacheKey);
+    if (cached) {
+      return res.json({ success: true, data: JSON.parse(cached) });
+    }
+
     const rows = await query(`SELECT value FROM store_settings WHERE key = 'pos_allowed_expense_recipients'`);
     let categories = [
       'سلفة موظف / بائع (Employee Advance)',
@@ -1673,6 +1689,7 @@ router.get('/expense-categories', requireAuth, async (req, res) => {
         if (Array.isArray(parsed) && parsed.length > 0) categories = parsed;
       } catch (e) { }
     }
+    await redis.setex(cacheKey, 600, JSON.stringify(categories));
     return res.json({ success: true, data: categories });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -1785,9 +1802,6 @@ router.get('/invoices', requireAuth, requireBranchScope, async (req, res) => {
     const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
 
     const countSql = `SELECT COUNT(si.id) AS total FROM swm_sales_invoices si ${whereSql}`;
-    const [countResult] = await query(countSql, params);
-    const total = parseInt(countResult?.total || 0, 10);
-
     const dataSql = `
       SELECT si.*,
              u.full_name AS cashier_name,
@@ -1802,7 +1816,11 @@ router.get('/invoices', requireAuth, requireBranchScope, async (req, res) => {
       LIMIT ${limitNum} OFFSET ${offset}
     `;
 
-    const invoices = await query(dataSql, params);
+    const [countResult, invoices] = await Promise.all([
+      query(countSql, params),
+      query(dataSql, params)
+    ]);
+    const total = parseInt(countResult[0]?.total || 0, 10);
 
     return res.json({
       success: true,
@@ -1827,34 +1845,36 @@ router.get('/invoices', requireAuth, requireBranchScope, async (req, res) => {
 router.get('/invoices/:id', requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
-    const [invoice] = await query(
-      `SELECT si.*,
-              b.branch_name, b.address AS branch_address, b.phone AS branch_phone,
-              u.full_name AS cashier_name,
-              c.customer_code, c.total_points AS customer_points_balance
-       FROM swm_sales_invoices si
-       LEFT JOIN branches b ON b.id = si.branch_id
-       LEFT JOIN users u ON u.id = si.salesperson_id
-       LEFT JOIN customers c ON c.id = si.customer_id
-       WHERE si.id = $1`,
-      [id]
-    );
+    const [invoiceRows, items] = await Promise.all([
+      query(
+        `SELECT si.*,
+                b.branch_name, b.address AS branch_address, b.phone AS branch_phone,
+                u.full_name AS cashier_name,
+                c.customer_code, c.total_points AS customer_points_balance
+         FROM swm_sales_invoices si
+         LEFT JOIN branches b ON b.id = si.branch_id
+         LEFT JOIN users u ON u.id = si.salesperson_id
+         LEFT JOIN customers c ON c.id = si.customer_id
+         WHERE si.id = $1`,
+        [id]
+      ),
+      query(
+        `SELECT sii.*,
+                p.barcode,
+                pv.variant_sku, pv.color, pv.size
+         FROM swm_sales_invoice_items sii
+         LEFT JOIN products p ON p.id = sii.product_id
+         LEFT JOIN product_variants pv ON pv.id = sii.variant_id
+         WHERE sii.invoice_id = $1
+         ORDER BY sii.id ASC`,
+        [id]
+      )
+    ]);
+    const invoice = invoiceRows[0];
 
     if (!invoice) {
       return res.status(404).json({ success: false, message: 'Sale invoice not found' });
     }
-
-    const items = await query(
-      `SELECT sii.*,
-              p.barcode,
-              pv.variant_sku, pv.color, pv.size
-       FROM swm_sales_invoice_items sii
-       LEFT JOIN products p ON p.id = sii.product_id
-       LEFT JOIN product_variants pv ON pv.id = sii.variant_id
-       WHERE sii.invoice_id = $1
-       ORDER BY sii.id ASC`,
-      [id]
-    );
 
     return res.json({
       success: true,

@@ -468,6 +468,14 @@ export default function TreasuryAdmin({ currentUser: propUser }) {
     fetchWithdrawalReasons();
     fetchEmployees();
     fetchPayrollHistory();
+  }, []);
+
+  useEffect(() => {
+    if (typeof fetchTransfers === 'function') {
+      fetchTransfers();
+    } else {
+      fetchAll();
+    }
   }, [statusFilter]);
 
   const handleConfirm = async (id) => {

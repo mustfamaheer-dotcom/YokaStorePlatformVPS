@@ -2,6 +2,9 @@ const router = require('express').Router();
 const { query } = require('../../shared/db');
 const { requireAuth, requireRole, requireWarehousePermission } = require('../../shared/authMiddleware');
 const { logActivity } = require('../../shared/activityLogger');
+const redis = require('../../shared/redis');
+
+const CATEGORIES_CACHE_KEY = 'swm:cache:categories';
 
 router.use(requireWarehousePermission('groups_items'));
 
@@ -11,6 +14,10 @@ router.use(requireWarehousePermission('groups_items'));
  */
 router.get('/', requireAuth, async (req, res) => {
   try {
+    const cached = await redis.get(CATEGORIES_CACHE_KEY);
+    if (cached) {
+      return res.json({ success: true, data: JSON.parse(cached) });
+    }
     const categories = await query(
       `SELECT c.*, p.category_name AS parent_name,
               COUNT(pr.id)::int AS products_count
@@ -20,6 +27,7 @@ router.get('/', requireAuth, async (req, res) => {
        GROUP BY c.id, p.category_name
        ORDER BY c.display_order ASC, c.id ASC`
     );
+    await redis.setex(CATEGORIES_CACHE_KEY, 300, JSON.stringify(categories));
     return res.json({ success: true, data: categories });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -73,6 +81,8 @@ router.post('/', requireAuth, requireRole(['super_admin', 'admin', 'content_mana
       userAgent: req.headers['user-agent']
     });
 
+    await redis.del(CATEGORIES_CACHE_KEY);
+    await redis.delByPrefix('ecp:cache:categories');
     return res.status(201).json({ success: true, data: newCat });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -129,6 +139,8 @@ router.put('/:id', requireAuth, requireRole(['super_admin', 'admin', 'content_ma
       userAgent: req.headers['user-agent']
     });
 
+    await redis.del(CATEGORIES_CACHE_KEY);
+    await redis.delByPrefix('ecp:cache:categories');
     return res.json({ success: true, message: 'Category updated successfully' });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -149,27 +161,41 @@ router.delete('/:id', requireAuth, requireRole(['super_admin', 'admin', 'warehou
     const prods = await query(`SELECT id, product_name FROM products WHERE category_id = $1`, [id]);
     const cnt = prods.length;
 
-    // Process each product belonging to this category
-    for (const prod of prods) {
-      const [purchaseItem] = await query(`SELECT id FROM purchase_invoice_items WHERE product_id = $1 LIMIT 1`, [prod.id]);
-      const [posItem] = await query(`SELECT id FROM swm_sales_invoice_items WHERE product_id = $1 LIMIT 1`, [prod.id]);
-      const [ecpItem] = await query(`SELECT id FROM ecp_order_items WHERE product_id = $1 LIMIT 1`, [prod.id]);
-      const [transferItem] = await query(`SELECT id FROM stock_transfer_items WHERE product_id = $1 LIMIT 1`, [prod.id]);
+    if (cnt > 0) {
+      const prodIds = prods.map((p) => p.id);
+      const [purchRows, posRows, ecpRows, transRows] = await Promise.all([
+        query(`SELECT DISTINCT product_id FROM purchase_invoice_items WHERE product_id = ANY($1::int[])`, [prodIds]),
+        query(`SELECT DISTINCT product_id FROM swm_sales_invoice_items WHERE product_id = ANY($1::int[])`, [prodIds]),
+        query(`SELECT DISTINCT product_id FROM ecp_order_items WHERE product_id = ANY($1::int[])`, [prodIds]),
+        query(`SELECT DISTINCT product_id FROM stock_transfer_items WHERE product_id = ANY($1::int[])`, [prodIds])
+      ]);
+      const usedSet = new Set([
+        ...purchRows.map((r) => r.product_id),
+        ...posRows.map((r) => r.product_id),
+        ...ecpRows.map((r) => r.product_id),
+        ...transRows.map((r) => r.product_id)
+      ]);
+      const toSoftDelete = prodIds.filter((pid) => usedSet.has(pid));
+      const toHardDelete = prodIds.filter((pid) => !usedSet.has(pid));
 
-      if (purchaseItem || posItem || ecpItem || transferItem) {
-        // Soft delete to protect financial/sales records
-        await query(`UPDATE products SET status = 'discontinued', category_id = NULL, updated_at = NOW() WHERE id = $1`, [prod.id]);
-      } else {
-        // Completely safe to permanently delete
-        await query(`DELETE FROM inventory_balances WHERE product_id = $1`, [prod.id]);
-        await query(`DELETE FROM product_variants WHERE product_id = $1`, [prod.id]);
-        await query(`DELETE FROM products WHERE id = $1`, [prod.id]);
+      if (toSoftDelete.length > 0) {
+        await query(
+          `UPDATE products SET status = 'discontinued', category_id = NULL, updated_at = NOW() WHERE id = ANY($1::int[])`,
+          [toSoftDelete]
+        );
+      }
+      if (toHardDelete.length > 0) {
+        await query(`DELETE FROM inventory_balances WHERE product_id = ANY($1::int[])`, [toHardDelete]);
+        await query(`DELETE FROM product_variants WHERE product_id = ANY($1::int[])`, [toHardDelete]);
+        await query(`DELETE FROM products WHERE id = ANY($1::int[])`, [toHardDelete]);
       }
     }
 
     // Unlink child categories and delete the category
     await query(`UPDATE product_categories SET parent_id = NULL WHERE parent_id = $1`, [id]);
     await query(`DELETE FROM product_categories WHERE id = $1`, [id]);
+    await redis.del(CATEGORIES_CACHE_KEY);
+    await redis.delByPrefix('ecp:cache:');
 
     logActivity({
       userId: req.user.id,

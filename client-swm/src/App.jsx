@@ -1,20 +1,27 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { Spin, App as AntApp } from 'antd';
-import Login from './pages/Login';
-import SellerApp from './pages/pos/SellerApp';
-import SupervisorDashboard from './pages/admin/SupervisorDashboard';
-import SalesReportsPage from './pages/admin/supervisor/SalesReportsPage';
-import TreasuryPage from './pages/admin/supervisor/TreasuryPage';
-import InventoryPage from './pages/admin/supervisor/InventoryPage';
-import SettingsPage from './pages/admin/supervisor/SettingsPage';
-import StockAlertsPage from './pages/admin/supervisor/StockAlertsPage';
-import AdminApp from './pages/admin/AdminApp';
-import EcomWarehouseApp from './pages/ecom/EcomWarehouseApp';
-import WarehouseManagerApp from './pages/warehouse/WarehouseManagerApp';
 import api from './api';
 import { requestNotificationPermission, onForegroundMessage } from './utils/pushNotifications';
 import NotificationPermissionPrompt from './components/NotificationPermissionPrompt';
+
+const Login = lazy(() => import('./pages/Login'));
+const SellerApp = lazy(() => import('./pages/pos/SellerApp'));
+const SupervisorDashboard = lazy(() => import('./pages/admin/SupervisorDashboard'));
+const SalesReportsPage = lazy(() => import('./pages/admin/supervisor/SalesReportsPage'));
+const TreasuryPage = lazy(() => import('./pages/admin/supervisor/TreasuryPage'));
+const InventoryPage = lazy(() => import('./pages/admin/supervisor/InventoryPage'));
+const SettingsPage = lazy(() => import('./pages/admin/supervisor/SettingsPage'));
+const StockAlertsPage = lazy(() => import('./pages/admin/supervisor/StockAlertsPage'));
+const AdminApp = lazy(() => import('./pages/admin/AdminApp'));
+const EcomWarehouseApp = lazy(() => import('./pages/ecom/EcomWarehouseApp'));
+const WarehouseManagerApp = lazy(() => import('./pages/warehouse/WarehouseManagerApp'));
+
+const PageLoader = (
+  <div style={{ display: 'flex', height: '100vh', alignItems: 'center', justifyContent: 'center' }}>
+    <Spin size="large" />
+  </div>
+);
 
 /**
  * Helper to identify if user belongs to an E-Commerce warehouse
@@ -126,9 +133,12 @@ export default function App() {
       if (storedUser && token) {
         try {
           const user = JSON.parse(storedUser);
-          if (isMounted) setCurrentUser(user);
+          if (isMounted) {
+            setCurrentUser(user);
+            setLoading(false);
+          }
 
-          // Verify token and session freshness with backend
+          // Verify token and session freshness in background
           try {
             const res = await api.get('/api/auth/me');
             if (res.data?.success && res.data?.data) {
@@ -268,6 +278,7 @@ export default function App() {
   return (
     <>
       <NotificationPermissionPrompt currentUser={currentUser} />
+      <Suspense fallback={PageLoader}>
       <Routes>
       {/* Public Login Route */}
       <Route
@@ -656,6 +667,7 @@ export default function App() {
       {/* Catch-all Route */}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </Suspense>
   </>
   );
 }

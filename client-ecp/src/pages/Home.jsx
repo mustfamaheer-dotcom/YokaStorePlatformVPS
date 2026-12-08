@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, startTransition } from 'react';
 import { Link } from 'react-router-dom';
 import { Row, Col, Button, Skeleton, Typography, Empty, Tag, Space } from 'antd';
 import {
@@ -373,7 +373,7 @@ export default function Home({ onAddToCart }) {
             <button
               type="button"
               className={`category-filter-pill ${selectedCategoryFilter === 'all' ? 'active' : ''}`}
-              onClick={() => setSelectedCategoryFilter('all')}
+              onClick={() => startTransition(() => setSelectedCategoryFilter('all'))}
             >
               الكل ({featuredProducts.length})
             </button>
@@ -383,7 +383,7 @@ export default function Home({ onAddToCart }) {
                 type="button"
                 key={cat.id}
                 className={`category-filter-pill ${String(selectedCategoryFilter) === String(cat.id) ? 'active' : ''}`}
-                onClick={() => setSelectedCategoryFilter(String(cat.id))}
+                onClick={() => startTransition(() => setSelectedCategoryFilter(String(cat.id)))}
               >
                 {getCategoryIcon(cat.slug, cat.category_name)}
                 <span>{cat.category_name}</span>

@@ -283,11 +283,11 @@ export default function Catalog({ onAddToCart }) {
   const currentCategory = categories.find((c) => String(c.id) === String(categoryId));
   const hasPriceFilter = priceRange[0] > 0 || priceRange[1] < 5000;
   const activeFilters = [
-    search ? { key: 'search', label: `بحث: ${search}`, onClear: () => { setSearch(''); fetchProducts(1, { search: '' }); } } : null,
-    categoryId ? { key: 'category', label: `القسم: ${currentCategory?.category_name || categoryId}`, onClear: () => { setCategoryId(''); fetchProducts(1, { category_id: '' }); } } : null,
-    brand ? { key: 'brand', label: `ماركة: ${brand}`, onClear: () => { setBrand(''); fetchProducts(1, { brand: '' }); } } : null,
-    size ? { key: 'size', label: `مقاس: ${size}`, onClear: () => { setSize(''); fetchProducts(1, { size: '' }); } } : null,
-    hasPriceFilter ? { key: 'price', label: `السعر: ${priceRange[0]} - ${priceRange[1]} ج.م`, onClear: () => { setPriceRange([0, 5000]); } } : null,
+    search ? { key: 'search', label: `بحث: ${search}`, onClear: () => setSearch('') } : null,
+    categoryId ? { key: 'category', label: `القسم: ${currentCategory?.category_name || categoryId}`, onClear: () => setCategoryId('') } : null,
+    brand ? { key: 'brand', label: `ماركة: ${brand}`, onClear: () => setBrand('') } : null,
+    size ? { key: 'size', label: `مقاس: ${size}`, onClear: () => setSize('') } : null,
+    hasPriceFilter ? { key: 'price', label: `السعر: ${priceRange[0]} - ${priceRange[1]} ج.م`, onClear: () => setPriceRange([0, 5000]) } : null,
   ].filter(Boolean);
 
   const activeCategory = categories.find((c) => String(c.id) === String(categoryId));
@@ -343,10 +343,7 @@ export default function Catalog({ onAddToCart }) {
             <Text style={{ fontWeight: 600, color: '#0F172A' }} className="desktop-only">ترتيب حسب:</Text>
             <Select
               value={sort}
-              onChange={(val) => {
-                setSort(val);
-                fetchProducts(1, { sort: val });
-              }}
+              onChange={(val) => setSort(val)}
               style={{ width: 145 }}
             >
               <Option value="newest">الأحدث وصولاً</Option>
@@ -423,10 +420,7 @@ export default function Catalog({ onAddToCart }) {
               <button
                 type="button"
                 className={`category-filter-pill ${!categoryId ? 'active' : ''}`}
-                onClick={() => {
-                  setCategoryId('');
-                  fetchProducts(1, { category_id: '' });
-                }}
+                onClick={() => setCategoryId('')}
               >
                 الكل
               </button>
@@ -435,10 +429,7 @@ export default function Catalog({ onAddToCart }) {
                   type="button"
                   key={c.id}
                   className={`category-filter-pill ${String(categoryId) === String(c.id) ? 'active' : ''}`}
-                  onClick={() => {
-                    setCategoryId(String(c.id));
-                    fetchProducts(1, { category_id: String(c.id) });
-                  }}
+                  onClick={() => setCategoryId(String(c.id))}
                 >
                   <span>{c.category_name}</span>
                 </button>

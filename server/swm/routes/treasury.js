@@ -236,27 +236,47 @@ router.get('/branch-safe', requireAuth, requireRole(['super_admin', 'admin', 'su
 // ────────────────────────────────────────────────────
 router.get('/kpis', requireAuth, requireRole(['super_admin', 'admin']), async (req, res) => {
   try {
-    const [totals] = await query(`
-      SELECT
-        COALESCE(SUM(CASE WHEN status = 'completed' THEN amount ELSE 0 END), 0) AS total_received,
-        COALESCE(SUM(CASE WHEN status = 'pending'   THEN amount ELSE 0 END), 0) AS total_pending_amount,
-        COUNT(CASE WHEN status = 'pending'   THEN 1 END)                        AS pending_count,
-        COUNT(CASE WHEN status = 'completed' THEN 1 END)                        AS completed_count,
-        COUNT(DISTINCT CASE WHEN status = 'completed' THEN from_branch_id END)  AS active_sending_branches
-      FROM cash_transfers
-    `);
-
-    const { mainBranch, safe: mainSafe, reg: mainReg } = await getMainWarehouseSafe();
-
-    // Owner account aggregates
-    const [ownerStats] = await query(`
-      SELECT
-        COALESCE(SUM(CASE WHEN transaction_type = 'deposit' THEN amount ELSE 0 END), 0) AS total_deposited,
-        COALESCE(SUM(CASE WHEN transaction_type = 'withdrawal' THEN amount ELSE 0 END), 0) AS total_withdrawn,
-        COUNT(CASE WHEN transaction_type = 'deposit' THEN 1 END) AS deposit_count,
-        COUNT(CASE WHEN transaction_type = 'withdrawal' THEN 1 END) AS withdrawal_count
-      FROM owner_transactions
-    `);
+    const [[totals], safeRes, [ownerStats], branchSummary] = await Promise.all([
+      query(`
+        SELECT
+          COALESCE(SUM(CASE WHEN status = 'completed' THEN amount ELSE 0 END), 0) AS total_received,
+          COALESCE(SUM(CASE WHEN status = 'pending'   THEN amount ELSE 0 END), 0) AS total_pending_amount,
+          COUNT(CASE WHEN status = 'pending'   THEN 1 END)                        AS pending_count,
+          COUNT(CASE WHEN status = 'completed' THEN 1 END)                        AS completed_count,
+          COUNT(DISTINCT CASE WHEN status = 'completed' THEN from_branch_id END)  AS active_sending_branches
+        FROM cash_transfers
+      `),
+      getMainWarehouseSafe(),
+      query(`
+        SELECT
+          COALESCE(SUM(CASE WHEN transaction_type = 'deposit' THEN amount ELSE 0 END), 0) AS total_deposited,
+          COALESCE(SUM(CASE WHEN transaction_type = 'withdrawal' THEN amount ELSE 0 END), 0) AS total_withdrawn,
+          COUNT(CASE WHEN transaction_type = 'deposit' THEN 1 END) AS deposit_count,
+          COUNT(CASE WHEN transaction_type = 'withdrawal' THEN 1 END) AS withdrawal_count
+        FROM owner_transactions
+      `),
+      query(`
+        SELECT
+          b.id AS branch_id,
+          b.branch_name,
+          b.branch_code,
+          b.branch_type,
+          cr.current_balance,
+          cr.status AS register_status,
+          cr.last_transfer_at,
+          COALESCE(SUM(CASE WHEN ct.status = 'completed' THEN ct.amount ELSE 0 END), 0) AS total_sent,
+          COUNT(CASE WHEN ct.status = 'pending' THEN 1 END)                             AS pending_count,
+          MAX(CASE WHEN ct.status = 'completed' THEN ct.confirmed_at END)               AS last_completed_transfer
+        FROM branches b
+        LEFT JOIN cash_registers cr ON cr.branch_id = b.id AND cr.is_main = true
+        LEFT JOIN cash_transfers  ct ON ct.from_branch_id = b.id
+        WHERE b.branch_type = 'retail_branch'
+        GROUP BY b.id, b.branch_name, b.branch_code, b.branch_type,
+                 cr.current_balance, cr.status, cr.last_transfer_at
+        ORDER BY b.id
+      `)
+    ]);
+    const { mainBranch, safe: mainSafe, reg: mainReg } = safeRes;
 
     const ownerDeposited = parseFloat(ownerStats?.total_deposited || 0);
     const ownerWithdrawn = parseFloat(ownerStats?.total_withdrawn || 0);
@@ -266,28 +286,6 @@ router.get('/kpis', requireAuth, requireRole(['super_admin', 'admin']), async (r
     const safeVisa = parseFloat(mainSafe?.visa_balance || 0);
     const safeTrf = parseFloat(mainSafe?.transfer_balance || 0);
     const safeTotal = Math.round((safeCash + safeVisa + safeTrf) * 100) / 100;
-
-    // Per-branch summary
-    const branchSummary = await query(`
-      SELECT
-        b.id AS branch_id,
-        b.branch_name,
-        b.branch_code,
-        b.branch_type,
-        cr.current_balance,
-        cr.status AS register_status,
-        cr.last_transfer_at,
-        COALESCE(SUM(CASE WHEN ct.status = 'completed' THEN ct.amount ELSE 0 END), 0) AS total_sent,
-        COUNT(CASE WHEN ct.status = 'pending' THEN 1 END)                             AS pending_count,
-        MAX(CASE WHEN ct.status = 'completed' THEN ct.confirmed_at END)               AS last_completed_transfer
-      FROM branches b
-      LEFT JOIN cash_registers cr ON cr.branch_id = b.id AND cr.is_main = true
-      LEFT JOIN cash_transfers  ct ON ct.from_branch_id = b.id
-      WHERE b.branch_type = 'retail_branch'
-      GROUP BY b.id, b.branch_name, b.branch_code, b.branch_type,
-               cr.current_balance, cr.status, cr.last_transfer_at
-      ORDER BY b.id
-    `);
 
     return res.json({
       success: true,

@@ -94,16 +94,90 @@ const redisProxy = {
     return 'OK';
   },
 
-  async del(key) {
+  async del(...keys) {
+    const flatKeys = keys.flat().filter(Boolean);
+    if (flatKeys.length === 0) return 0;
     if (isConnected && redisClient) {
       try {
-        return await redisClient.del(key);
+        return await redisClient.del(...flatKeys);
       } catch (e) {
         // Fall back
       }
     }
-    memoryStore.delete(key);
-    return 1;
+    let deleted = 0;
+    for (const k of flatKeys) {
+      if (memoryStore.delete(k)) deleted++;
+    }
+    return deleted;
+  },
+
+  async keys(pattern = '*') {
+    if (isConnected && redisClient) {
+      try {
+        const matched = [];
+        let cursor = '0';
+        do {
+          const [nextCursor, batch] = await redisClient.scan(cursor, 'MATCH', pattern, 'COUNT', 200);
+          cursor = nextCursor;
+          if (batch && batch.length > 0) matched.push(...batch);
+        } while (cursor !== '0');
+        return matched;
+      } catch (e) {
+        // Fall back
+      }
+    }
+    const now = Date.now();
+    const regex = new RegExp('^' + pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$');
+    const matched = [];
+    for (const [k, item] of memoryStore.entries()) {
+      if (item.expiresAt && now > item.expiresAt) {
+        memoryStore.delete(k);
+        continue;
+      }
+      if (regex.test(k)) matched.push(k);
+    }
+    return matched;
+  },
+
+  async delByPrefix(prefix) {
+    if (!prefix) return 0;
+    if (isConnected && redisClient) {
+      try {
+        let deleted = 0;
+        let cursor = '0';
+        do {
+          const [nextCursor, batch] = await redisClient.scan(cursor, 'MATCH', `${prefix}*`, 'COUNT', 200);
+          cursor = nextCursor;
+          if (batch && batch.length > 0) {
+            deleted += await redisClient.del(...batch);
+          }
+        } while (cursor !== '0');
+        return deleted;
+      } catch (e) {
+        // Fall back
+      }
+    }
+    let deleted = 0;
+    for (const k of memoryStore.keys()) {
+      if (k.startsWith(prefix)) {
+        memoryStore.delete(k);
+        deleted++;
+      }
+    }
+    return deleted;
+  },
+
+  async mget(keys) {
+    const list = Array.isArray(keys) ? keys : [];
+    if (list.length === 0) return [];
+    if (isConnected && redisClient) {
+      try {
+        return await redisClient.mget(...list);
+      } catch (e) {
+        // Fall back
+      }
+    }
+    return Promise.all(list.map((k) => this.get(k)));
   },
 
   raw: redisClient
