@@ -426,11 +426,6 @@ export default function POS({ currentUser }) {
   };
 
   const keyHandlersRef = useRef({});
-  keyHandlersRef.current = {
-    handleStep1AddEmptyRow,
-    handleStep2OpenSearchModal,
-    handleStep3CompleteSale
-  };
 
   // Strict Keyboard Workflow:
   // Step 1: F11 => Add / Focus empty row
@@ -1008,6 +1003,12 @@ export default function POS({ currentUser }) {
     } finally {
       setIsSubmittingSale(false);
     }
+  };
+
+  keyHandlersRef.current = {
+    handleStep1AddEmptyRow,
+    handleStep2OpenSearchModal,
+    handleStep3CompleteSale
   };
 
   // Open Drawer Session
