@@ -1225,6 +1225,8 @@ router.post('/return', requireAuth, requireBranchScope, async (req, res) => {
       customer_phone,
       customer_address,
       salesperson_id,
+      discount_amount = 0,
+      tax_amount = 0,
       payment_method = 'cash',
       payment_breakdown = { cash: 0, card: 0, transfer: 0 },
       notes,
@@ -1285,7 +1287,10 @@ router.post('/return', requireAuth, requireBranchScope, async (req, res) => {
         )).rows;
 
         const unitPrice = parseFloat(item.unit_price) || 0;
-        const lineTotal = qty * unitPrice;
+        const discPct = parseFloat(item.discount_pct || 0);
+        const discAmt = parseFloat(item.discount_amount || (unitPrice * qty * (discPct / 100))) || 0;
+        const finalUnitPrice = (unitPrice * qty - discAmt) / qty;
+        const lineTotal = Math.max(0, (qty * unitPrice) - discAmt);
         subtotal += lineTotal;
 
         const currentStock = balanceRow ? parseInt(balanceRow.available_qty, 10) : 0;
@@ -1295,7 +1300,9 @@ router.post('/return', requireAuth, requireBranchScope, async (req, res) => {
           variant_id: item.variant_id || null,
           quantity: qty,
           unit_price: unitPrice,
-          final_unit_price: unitPrice,
+          discount_pct: discPct,
+          discount_amount: discAmt,
+          final_unit_price: finalUnitPrice,
           line_total: lineTotal,
           cost_at_sale: parseFloat(prod?.cost_price || 0),
           product_name: item.product_name || prod?.product_name,
@@ -1306,7 +1313,9 @@ router.post('/return', requireAuth, requireBranchScope, async (req, res) => {
         });
       }
 
-      const finalAmount = subtotal;
+      const discTotal = Math.max(0, parseFloat(discount_amount) || 0);
+      const taxTotal = Math.max(0, parseFloat(tax_amount) || 0);
+      const finalAmount = Math.max(0, Math.round((subtotal - discTotal + taxTotal) * 100) / 100);
 
       let finalBreakdown;
       if (payment_method === 'cash') {
@@ -1361,7 +1370,7 @@ router.post('/return', requireAuth, requireBranchScope, async (req, res) => {
           customer_phone, customer_address, invoice_date, subtotal, discount_amount,
           tax_amount, final_amount, payment_breakdown, payment_status,
           notes, status, customer_id, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7, 0, 0, $8, $9, 'paid', $10, 'returned', $11, NOW(), NOW())
+        ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7, $8, $9, $10, $11, 'paid', $12, 'returned', $13, NOW(), NOW())
         RETURNING *`,
         [
           retNumber,
@@ -1371,6 +1380,8 @@ router.post('/return', requireAuth, requireBranchScope, async (req, res) => {
           customerRow ? customerRow.phone : (customer_phone || null),
           customer_address || null,
           subtotal,
+          discTotal,
+          taxTotal,
           finalAmount,
           JSON.stringify(finalBreakdown),
           notes || 'فاتورة مرتجع مبيعات',
@@ -1386,7 +1397,7 @@ router.post('/return', requireAuth, requireBranchScope, async (req, res) => {
             invoice_id, product_id, variant_id, quantity, unit_price,
             discount_pct, discount_amount, final_unit_price, line_total,
             cost_at_sale, product_name, product_code
-          ) VALUES ($1, $2, $3, $4, $5, 0, 0, $6, $7, $8, $9, $10)
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
           RETURNING *`,
           [
             invoice.id,
@@ -1394,6 +1405,8 @@ router.post('/return', requireAuth, requireBranchScope, async (req, res) => {
             pItem.variant_id,
             pItem.quantity,
             pItem.unit_price,
+            pItem.discount_pct,
+            pItem.discount_amount,
             pItem.final_unit_price,
             pItem.line_total,
             pItem.cost_at_sale,

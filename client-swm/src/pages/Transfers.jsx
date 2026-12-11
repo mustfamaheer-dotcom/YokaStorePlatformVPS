@@ -68,6 +68,8 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
   const [filterTo, setFilterTo] = useState(null);
   const [filterDate, setFilterDate] = useState(null);
   const [filterSearch, setFilterSearch] = useState('');
+  const debouncedFilterSearch = useDebounce(filterSearch, 300);
+  const [transfersPagination, setTransfersPagination] = useState({ current: 1, pageSize: 50, total: 0 });
 
   // Create Modal State
   const [createModalVisible, setCreateModalVisible] = useState(false);
@@ -154,19 +156,27 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
   };
 
   // Fetch transfers list
-  const fetchTransfers = async () => {
+  const fetchTransfers = async (page = 1, currentSearch = debouncedFilterSearch, pageSizeOverride = transfersPagination.pageSize) => {
     setLoading(true);
     try {
+      const searchVal = typeof currentSearch === 'string' ? currentSearch : debouncedFilterSearch;
       const params = {
         from_branch_id: filterFrom || undefined,
         to_branch_id: filterTo || undefined,
         date: filterDate ? filterDate.format('YYYY-MM-DD') : undefined,
-        search: filterSearch ? filterSearch.trim() : undefined,
-        limit: 5000
+        search: searchVal ? searchVal.trim() : undefined,
+        page,
+        limit: pageSizeOverride || 50
       };
       const res = await api.get('/api/swm/transfers', { params });
       if (res.data.success) {
         setTransfers(res.data.data || []);
+        setTransfersPagination(prev => ({
+          ...prev,
+          current: res.data.meta?.page || page,
+          pageSize: pageSizeOverride || prev.pageSize,
+          total: res.data.meta?.total ?? (res.data.data?.length || 0)
+        }));
       }
     } catch (err) {
       message.error(err.response?.data?.message || 'فشل في تحميل أذون الصرف');
@@ -238,8 +248,8 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
   }, [targetDeepId]);
 
   useEffect(() => {
-    fetchTransfers();
-  }, [filterFrom, filterTo, filterDate]);
+    fetchTransfers(1, debouncedFilterSearch);
+  }, [filterFrom, filterTo, filterDate, debouncedFilterSearch]);
 
   useEffect(() => {
     if (selectedFromBranch) {
@@ -1355,7 +1365,7 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
               placeholder="بحث برقم الإذن أو السائق..."
               value={filterSearch}
               onChange={(e) => setFilterSearch(e.target.value)}
-              onPressEnter={fetchTransfers}
+              onPressEnter={() => fetchTransfers(1, filterSearch)}
               style={{ width: 200 }}
               prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
               allowClear
@@ -1368,7 +1378,18 @@ export default function Transfers({ currentUser, autoOpenCreate, onResetAction }
           columns={columns}
           rowKey="id"
           loading={loading}
-          pagination={false}
+          pagination={{
+            current: transfersPagination.current,
+            pageSize: transfersPagination.pageSize,
+            total: transfersPagination.total,
+            showSizeChanger: true,
+            pageSizeOptions: ['20', '50', '100', '200'],
+            showTotal: (total, range) => `عرض ${range[0]}-${range[1]} من إجمالي ${total} إذن`,
+            onChange: (page, pageSize) => {
+              setTransfersPagination(prev => ({ ...prev, current: page, pageSize }));
+              fetchTransfers(page, debouncedFilterSearch, pageSize);
+            }
+          }}
           size="middle"
         />
       </Card>

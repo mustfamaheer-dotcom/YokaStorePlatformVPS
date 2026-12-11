@@ -65,23 +65,61 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
       pIdx++;
     }
 
-    // Keyword search
+    // Keyword search (leverages pg_trgm GIN indexes on product_name, product_code, barcode, variant_sku, v.barcode)
     if (search && search.trim()) {
       whereClauses.push(`(
         p.product_name ILIKE $${pIdx} OR
         p.product_code ILIKE $${pIdx} OR
         p.barcode ILIKE $${pIdx} OR
         p.brand ILIKE $${pIdx} OR
-        v.variant_sku ILIKE $${pIdx}
+        v.variant_sku ILIKE $${pIdx} OR
+        v.barcode ILIKE $${pIdx}
       )`);
       params.push(`%${search.trim()}%`);
       pIdx++;
     }
 
-    const baseWhereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const baseCondition = `(v.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM product_variants pv_chk WHERE pv_chk.product_id = p.id))`;
+    const baseWhereSql = whereClauses.length > 0
+      ? `WHERE ${whereClauses.join(' AND ')} AND ${baseCondition}`
+      : `WHERE ${baseCondition}`;
 
-    // Primary SQL Query
-    // We want all product variants or base products with their current stock balance in the targeted branch(es)
+    // Push stock status filter into SQL so LIMIT/OFFSET and COUNT run in PostgreSQL
+    let statusWhereSql = '';
+    if (status_filter === 'in_stock') {
+      statusWhereSql = `AND COALESCE(ib.available_qty, 0) > 0`;
+    } else if (status_filter === 'out_of_stock') {
+      statusWhereSql = `AND COALESCE(ib.available_qty, 0) <= 0`;
+    } else if (status_filter === 'low_stock') {
+      statusWhereSql = `AND COALESCE(ib.available_qty, 0) > 0 AND COALESCE(ib.available_qty, 0) <= COALESCE(p.reorder_level, 5)`;
+    }
+
+    const fromJoinSql = `
+      FROM products p
+      LEFT JOIN product_categories c ON c.id = p.category_id
+      LEFT JOIN product_variants v ON v.product_id = p.id AND (v.status = 'active' OR v.status IS NULL)
+      LEFT JOIN inventory_balances ib ON ib.product_id = p.id
+        AND (ib.variant_id = v.id OR (ib.variant_id IS NULL AND v.id IS NULL))
+        ${branchJoinSql}
+      LEFT JOIN branches b ON b.id = ib.branch_id
+    `;
+
+    // Aggregate KPIs + filtered count directly in PostgreSQL
+    const kpiSql = `
+      SELECT
+        COALESCE(SUM(COALESCE(ib.available_qty, 0)), 0) AS total_units,
+        COALESCE(SUM(COALESCE(ib.available_qty, 0) * CAST(COALESCE(v.cost_price, p.cost_price) AS NUMERIC)), 0) AS total_stock_value,
+        COUNT(*) FILTER (WHERE COALESCE(ib.available_qty, 0) > 0) AS in_stock_count,
+        COUNT(*) FILTER (WHERE COALESCE(ib.available_qty, 0) <= 0) AS out_of_stock_count,
+        COUNT(*) FILTER (WHERE COALESCE(ib.available_qty, 0) > 0 AND COALESCE(ib.available_qty, 0) <= COALESCE(p.reorder_level, 5)) AS low_stock_count,
+        COUNT(*) FILTER (WHERE TRUE ${statusWhereSql}) AS filtered_total
+      ${fromJoinSql}
+      ${baseWhereSql}
+    `;
+
+    const limitOffsetSql = isExport ? '' : `LIMIT ${limitNum} OFFSET ${offset}`;
+
+    // Primary paginated SQL Query
     const sql = `
       SELECT
         p.id AS product_id,
@@ -113,64 +151,29 @@ router.get('/', requireAuth, requireRole(['super_admin', 'admin', 'inventory_man
         b.branch_type,
         ib.id AS balance_id,
         (COALESCE(ib.available_qty, 0) * CAST(COALESCE(v.cost_price, p.cost_price) AS NUMERIC)) AS stock_value
-      FROM products p
-      LEFT JOIN product_categories c ON c.id = p.category_id
-      LEFT JOIN product_variants v ON v.product_id = p.id AND (v.status = 'active' OR v.status IS NULL)
-      LEFT JOIN inventory_balances ib ON ib.product_id = p.id
-        AND (ib.variant_id = v.id OR (ib.variant_id IS NULL AND v.id IS NULL))
-        ${branchJoinSql}
-      LEFT JOIN branches b ON b.id = ib.branch_id
-      ${baseWhereSql ? `${baseWhereSql} AND (v.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM product_variants pv_chk WHERE pv_chk.product_id = p.id))` : `WHERE (v.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM product_variants pv_chk WHERE pv_chk.product_id = p.id))`}
+      ${fromJoinSql}
+      ${baseWhereSql}
+      ${statusWhereSql}
       ORDER BY p.id ASC, v.id ASC NULLS FIRST
+      ${limitOffsetSql}
     `;
 
-    const allRows = await query(sql, params);
+    const [kpiRows, paginatedItems, targetBranchRows] = await Promise.all([
+      query(kpiSql, params),
+      query(sql, params),
+      effectiveBranchId
+        ? query(`SELECT id, branch_name, branch_code, branch_type FROM branches WHERE id = $1`, [parseInt(effectiveBranchId, 10)])
+        : Promise.resolve([])
+    ]);
 
-    // Calculate Global KPIs for the scope across all matched items
-    let totalUnits = 0;
-    let totalStockValue = 0;
-    let inStockCount = 0;
-    let outOfStockCount = 0;
-    let lowStockCount = 0;
-
-    for (const r of allRows) {
-      const q = parseInt(r.system_qty || 0, 10);
-      const cost = parseFloat(r.cost_price || 0);
-      totalUnits += q;
-      totalStockValue += (q * cost);
-
-      if (q > 0) inStockCount++;
-      else outOfStockCount++;
-
-      const min = parseInt(r.reorder_level || 5, 10);
-      if (q > 0 && q <= min) lowStockCount++;
-    }
-
-    // Apply Stock Status filter in memory if specified
-    let filteredRows = allRows;
-    if (status_filter && status_filter !== 'all') {
-      if (status_filter === 'in_stock') {
-        filteredRows = allRows.filter(r => parseInt(r.system_qty, 10) > 0);
-      } else if (status_filter === 'out_of_stock') {
-        filteredRows = allRows.filter(r => parseInt(r.system_qty, 10) <= 0);
-      } else if (status_filter === 'low_stock') {
-        filteredRows = allRows.filter(r => {
-          const qty = parseInt(r.system_qty, 10);
-          const min = parseInt(r.reorder_level || 5, 10);
-          return qty > 0 && qty <= min;
-        });
-      }
-    }
-
-    const totalCount = filteredRows.length;
-    const paginatedItems = isExport ? filteredRows : filteredRows.slice(offset, offset + limitNum);
-
-    // Branch info if single branch is selected
-    let targetBranch = null;
-    if (effectiveBranchId) {
-      const [b] = await query(`SELECT id, branch_name, branch_code, branch_type FROM branches WHERE id = $1`, [parseInt(effectiveBranchId, 10)]);
-      targetBranch = b || null;
-    }
+    const kpiRow = kpiRows[0] || {};
+    const totalCount = parseInt(kpiRow.filtered_total || 0, 10);
+    const totalUnits = parseInt(kpiRow.total_units || 0, 10);
+    const totalStockValue = parseFloat(kpiRow.total_stock_value || 0);
+    const inStockCount = parseInt(kpiRow.in_stock_count || 0, 10);
+    const outOfStockCount = parseInt(kpiRow.out_of_stock_count || 0, 10);
+    const lowStockCount = parseInt(kpiRow.low_stock_count || 0, 10);
+    const targetBranch = targetBranchRows[0] || null;
 
     return res.json({
       success: true,

@@ -49,6 +49,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import api from '../api';
+import useDebounce from '../hooks/useDebounce';
 
 const { Title, Text, Paragraph } = Typography;
 const { Option } = Select;
@@ -228,6 +229,7 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
   );
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [searchKeyword, setSearchKeyword] = useState('');
+  const debouncedSearchKeyword = useDebounce(searchKeyword, 300);
   const [pagination, setPagination] = useState({ current: 1, pageSize: 50, total: 0 });
 
   // Local state for modified actual inventory count rows: { [rowKey]: { ... } }
@@ -271,7 +273,13 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
   };
 
   // Fetch Stocktaking Sheet Data with branch_id query parameter
-  const fetchData = async (page = 1, currentTab = activeTab, branchOverride = selectedBranch) => {
+  const fetchData = async (
+    page = 1,
+    currentTab = activeTab,
+    branchOverride = selectedBranch,
+    currentSearch = debouncedSearchKeyword,
+    pageSizeOverride = pagination.pageSize
+  ) => {
     setLoading(true);
     try {
       let mappedStatus = 'all';
@@ -288,9 +296,9 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
         branch_id: branchParam,
         category_id: selectedCategory !== 'all' ? selectedCategory : undefined,
         status_filter: mappedStatus,
-        search: searchKeyword.trim() || undefined,
+        search: (currentSearch || '').trim() || undefined,
         page,
-        limit: 5000
+        limit: pageSizeOverride || 50
       };
 
       const res = await api.get('/api/swm/stock-audit', { params });
@@ -300,6 +308,7 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
         setPagination(prev => ({
           ...prev,
           current: res.data.data?.pagination?.page || 1,
+          pageSize: pageSizeOverride || prev.pageSize,
           total: res.data.data?.pagination?.total || 0
         }));
       }
@@ -316,17 +325,17 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
     fetchCategories();
   }, []);
 
-  // Re-fetch when category or tab changes
+  // Re-fetch when category, tab, or debounced search changes
   useEffect(() => {
-    fetchData(1, activeTab, selectedBranch);
-  }, [selectedCategory, activeTab]);
+    fetchData(1, activeTab, selectedBranch, debouncedSearchKeyword);
+  }, [selectedCategory, activeTab, debouncedSearchKeyword]);
 
   // Handle Branch Selector onChange: updates state and immediately triggers re-fetch with branch_id
   const handleBranchChange = (branchId) => {
     const val = String(branchId);
     setSelectedBranch(val);
     setPagination(prev => ({ ...prev, current: 1 }));
-    fetchData(1, activeTab, val);
+    fetchData(1, activeTab, val, debouncedSearchKeyword);
   };
 
   // Branch Options List
@@ -339,8 +348,9 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
   ], [branchesList]);
 
   // Handle Search Input Submit
-  const handleSearchSubmit = () => {
-    fetchData(1, activeTab, selectedBranch);
+  const handleSearchSubmit = (val) => {
+    const q = typeof val === 'string' ? val : searchKeyword;
+    fetchData(1, activeTab, selectedBranch, q);
   };
 
   // Update physical actual count for a specific row
@@ -1191,7 +1201,18 @@ export default function StockAudit({ onNavigateToAdjustments, currentUser }) {
           columns={columns}
           rowKey={(r) => r.isGroupedRow ? r.groupKey : `${r.product_id}-${r.variant_id || 'base'}-${r.branch_id || '0'}`}
           loading={loading}
-          pagination={false}
+          pagination={{
+            current: pagination.current,
+            pageSize: pagination.pageSize,
+            total: pagination.total,
+            showSizeChanger: true,
+            pageSizeOptions: ['25', '50', '100', '200'],
+            showTotal: (total, range) => `عرض ${range[0]}-${range[1]} من إجمالي ${total} صنف`,
+            onChange: (page, pageSize) => {
+              setPagination(prev => ({ ...prev, current: page, pageSize }));
+              fetchData(page, activeTab, selectedBranch, debouncedSearchKeyword, pageSize);
+            }
+          }}
           size="middle"
           expandable={isConsolidatedMode ? {
             expandedRowRender: (record) => (

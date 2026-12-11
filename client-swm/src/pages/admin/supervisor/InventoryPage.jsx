@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import SupervisorPageLayout from './SupervisorPageLayout';
 import api from '../../../api';
+import useDebounce from '../../../hooks/useDebounce';
 
 const { Title, Text, Paragraph } = Typography;
 
@@ -42,6 +43,7 @@ export default function InventoryPage({ currentUser }) {
 
   // Search & Products State
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebounce(searchTerm, 300);
   const [products, setProducts] = useState([]);
   const [countsMap, setCountsMap] = useState({}); // { [productId_variantId]: actualQty }
   const [submitting, setSubmitting] = useState(false);
@@ -51,11 +53,12 @@ export default function InventoryPage({ currentUser }) {
   const [adjustments, setAdjustments] = useState([]);
 
   // Load Branch Products & Balances
-  const loadBranchProducts = async () => {
+  const loadBranchProducts = async (searchOverride = debouncedSearchTerm) => {
     setLoading(true);
     try {
+      const q = typeof searchOverride === 'string' ? searchOverride : debouncedSearchTerm;
       const res = await api.get('/api/swm/stock-audit', {
-        params: { branch_id: branchId, search: searchTerm, limit: 150 }
+        params: { branch_id: branchId, search: q.trim() || undefined, limit: 100 }
       });
       if (res.data.success && res.data.data) {
         const items = res.data.data.items || [];
@@ -95,10 +98,15 @@ export default function InventoryPage({ currentUser }) {
 
   useEffect(() => {
     if (branchId) {
-      loadBranchProducts();
       loadPastData();
     }
   }, [branchId]);
+
+  useEffect(() => {
+    if (branchId) {
+      loadBranchProducts(debouncedSearchTerm);
+    }
+  }, [branchId, debouncedSearchTerm]);
 
   // Update physical count for a product
   const handleCountChange = (productId, variantId, qty) => {
@@ -206,11 +214,11 @@ export default function InventoryPage({ currentUser }) {
                         prefix={<Search size={16} color="#94a3b8" />}
                         value={searchTerm}
                         onChange={(e) => setSearchTerm(e.target.value)}
-                        onPressEnter={loadBranchProducts}
+                        onPressEnter={() => loadBranchProducts(searchTerm)}
                         allowClear
                         style={{ borderRadius: 8 }}
                       />
-                      <Button size="large" onClick={loadBranchProducts} icon={<RotateCw size={14} />}>
+                      <Button size="large" onClick={() => loadBranchProducts(searchTerm)} icon={<RotateCw size={14} />}>
                         بحث
                       </Button>
                     </div>
